@@ -44,7 +44,7 @@ vu_ua_config_t vu_ua_default_config(void)
         .rtp_port_count = 100,
         .use_null_audio = true,  /* No sound device by default */
         .log_level = 3,
-        .tls_verify_server = true
+        .tls_verify_server = false
     };
     return config;
 }

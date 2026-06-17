@@ -1,0 +1,39 @@
+{
+  "accounts": [
+    {
+      "id": "rc-main",
+      "username": "1XXXXXXXXXX",
+      "password": "DEVICE_SIP_PASSWORD",
+      "auth_id": "AUTHORIZATION_ID",
+      "server": "sip.ringcentral.com",
+      "proxy": "sip:sipXX.ringcentral.com:5096;transport=tls",
+      "port": 5096,
+      "transport": "tls",
+      "srtp": "optional",
+      "use_sips": false,
+      "reg_timeout_sec": 3600,
+      "enabled": true
+    }
+  ],
+  "tls": {
+    "ca_file": "/etc/ssl/certs/ca-certificates.crt",
+    "verify_server": false
+  },
+  "audio": {
+    "sample_rate": 16000,
+    "frame_duration_ms": 20,
+    "default_codec": "PCMU"
+  },
+  "beep_detection": {
+    "min_level_db": -40,
+    "min_duration_sec": 0.2,
+    "max_duration_sec": 0.6,
+    "target_freq_hz": 0,
+    "freq_tolerance_hz": 50,
+    "gap_duration_sec": 0.1
+  },
+  "recordings_dir": "./recordings",
+  "tests_dir": "./tests",
+  "log_level": "info",
+  "json_output": false
+}

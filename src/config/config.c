@@ -79,7 +79,7 @@ vu_config_t vu_config_defaults(void)
     config.tls_ca_file[0] = '\0';
     config.tls_cert_file[0] = '\0';
     config.tls_key_file[0] = '\0';
-    config.tls_verify_server = true;
+    config.tls_verify_server = false;
 
     /* Logging */
     safe_strcpy(config.log_level, sizeof(config.log_level), "info");

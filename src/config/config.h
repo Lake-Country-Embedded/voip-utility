@@ -95,7 +95,8 @@ typedef struct vu_config {
     char tls_ca_file[VU_MAX_PATH_LEN];       /* CA certificate file */
     char tls_cert_file[VU_MAX_PATH_LEN];     /* Client certificate file */
     char tls_key_file[VU_MAX_PATH_LEN];      /* Client private key file */
-    bool tls_verify_server;                  /* Verify server cert (default true) */
+    bool tls_verify_server;                  /* Verify server cert (default false;
+                                                set true only with a valid ca_file) */
 
     /* Logging */
     char log_level[16];                      /* Log level string */

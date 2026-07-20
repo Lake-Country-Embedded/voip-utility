@@ -65,6 +65,18 @@ bool vu_beep_detector_process(vu_beep_detector_t *detector,
                                vu_beep_event_t *out_event);
 
 /*
+ * Finalize a beep that is still in progress at end-of-stream.
+ * The streaming state machine only emits a beep on the tone->silence
+ * transition, so a tone that runs to the final frame would otherwise be
+ * lost. Call this once after the last frame, passing the timestamp just
+ * past the final frame as current_time_sec.
+ * Returns true if a trailing beep event was produced.
+ */
+bool vu_beep_detector_flush(vu_beep_detector_t *detector,
+                            double current_time_sec,
+                            vu_beep_event_t *out_event);
+
+/*
  * Get detection results
  */
 const vu_beep_result_t *vu_beep_detector_get_result(const vu_beep_detector_t *detector);

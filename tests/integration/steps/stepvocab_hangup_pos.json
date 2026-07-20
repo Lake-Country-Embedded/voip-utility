@@ -1,0 +1,9 @@
+{ "name": "step expect_hangup (pos: remote hangs up)", "timeout": 30,
+  "caller":   { "account": "ext6010", "uri": "sip:6011@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "wait", "seconds": 1 },
+    { "action": "hangup", "role": "receiver" },
+    { "action": "expect_hangup", "role": "caller", "min_ms": 0, "max_ms": 7000 } ] }

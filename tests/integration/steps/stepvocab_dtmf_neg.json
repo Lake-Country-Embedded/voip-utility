@@ -1,0 +1,9 @@
+{ "name": "step dtmf caller->callee (neg: wrong pattern)", "timeout": 30,
+  "caller":   { "account": "ext6010", "uri": "sip:6011@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "send_dtmf", "role": "caller", "digits": "1234#", "inter_digit_ms": 150 },
+    { "action": "expect_dtmf", "role": "receiver", "pattern": "9999", "timeout_ms": 5000 },
+    { "action": "hangup" } ] }

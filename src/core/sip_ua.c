@@ -431,6 +431,15 @@ static void on_call_media_state(pjsua_call_id call_id)
     VU_LOG_DEBUG("Call media state changed: id=%d media_status=%d",
                  call_id, ci.media_status);
 
+    /* Record media state on the call object so vu_media_is_active() works and
+     * call->conf_port is populated. */
+    if (g_ua.call_mgr) {
+        vu_call_t *call = vu_call_find_by_pjsua_id(g_ua.call_mgr, call_id);
+        if (call) {
+            vu_call_on_media_state(call, &ci);
+        }
+    }
+
     if (g_ua.callbacks.on_call_media_state) {
         g_ua.callbacks.on_call_media_state(call_id, ci.media_status);
     }

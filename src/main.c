@@ -13,14 +13,14 @@
 #include <signal.h>
 
 /* Global running flag */
-static volatile int g_running = 1;
+static volatile sig_atomic_t g_running = 1;
 
-/* Signal handler */
+/* Signal handler — must stay async-signal-safe: no logging/stdio here, just
+ * flip the flag and let the main loop notice. */
 static void signal_handler(int sig)
 {
     (void)sig;
     g_running = 0;
-    VU_LOG_INFO("Received signal, shutting down...");
 }
 
 int main(int argc, char **argv)
@@ -113,6 +113,10 @@ int main(int argc, char **argv)
 
     case VU_CMD_ANALYZE:
         exit_code = vu_cmd_analyze(&args, &config);
+        break;
+
+    case VU_CMD_DAEMON:
+        exit_code = vu_cmd_daemon(&args, &config);
         break;
 
     default:

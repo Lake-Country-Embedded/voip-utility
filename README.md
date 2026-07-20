@@ -1,477 +1,454 @@
 # voip-utility
 
-A command-line SIP VoIP testing utility built on PJSIP/PJSUA for automated telephony testing, audio analysis, and call verification.
+A command-line SIP/VoIP testing utility built on PJSIP/PJSUA for automated
+telephony testing, audio analysis, and call verification. It can register with a
+PBX, place and answer calls, send and verify DTMF, play and record audio, detect
+tones/beeps with FFT analysis, negotiate codecs, and drive scripted call flows
+with explicit pass/fail criteria — either as one-shot commands, JSON test
+scenarios, or a long-running daemon controlled over D-Bus.
+
+## Contents
+
+- [Features](#features)
+- [Building](#building)
+- [Configuration](#configuration)
+- [Command reference](#command-reference)
+- [Automated testing](#automated-testing)
+  - [Legacy test format](#legacy-test-format)
+  - [Step-based call-flow format](#step-based-call-flow-format)
+- [D-Bus daemon](#d-bus-daemon)
+- [Interactive REPL](#interactive-repl)
+- [Peer-to-peer / codec testing](#peer-to-peer--codec-testing)
+- [Testing recipes](#testing-recipes)
+- [Running the test suites](#running-the-test-suites)
+- [Exit codes](#exit-codes)
+- [Troubleshooting](#troubleshooting)
 
 ## Features
 
-- **SIP Registration** - Register accounts with SIP servers/PBX systems
-- **Outbound Calls** - Make calls with DTMF, audio playback, and recording
-- **Inbound Calls** - Receive and auto-answer calls
-- **DTMF Testing** - Send and verify DTMF digit transmission
-- **Audio Analysis** - FFT-based frequency detection and beep counting
-- **Automated Testing** - JSON-defined test scenarios with pass/fail verification
-- **WAV Recording** - Record call audio for analysis
+- **SIP registration** — register accounts with a PBX/registrar over UDP, TCP, or TLS.
+- **Outbound & inbound calls** — place calls, auto-answer, hang up with SIP codes.
+- **DTMF** — send RFC 2833 / SIP INFO digits and verify received digits (both directions).
+- **Audio playback & recording** — play WAV files into a call, record call audio.
+- **Audio analysis** — FFT-based frequency and level detection; beep counting. The
+  sample rate is detected from the file, so timing is correct at any rate.
+- **Live analysis** — real-time beep/level detection *during* a call via a media tap.
+- **Automated tests** — two JSON formats: a simple legacy format, and an
+  event-driven **step** format where each step has explicit pass/fail criteria
+  and timing windows (connect timing, beep frequency/cadence, sustained audio,
+  DTMF, bounded hangup).
+- **Codec control** — restrict/prefer codecs with `--codecs`, and make direct
+  **peer-to-peer** calls (no PBX) to verify exactly which codec is negotiated.
+- **D-Bus daemon** — run as a service and control calls / receive live events
+  (call state, incoming, DTMF, beeps, media level, hangup) over D-Bus.
+- **Interactive REPL** — a readline-style client of the daemon for driving calls
+  by hand.
+- **Unit tests** — a host-side unit-test suite (Unity) that needs no PBX.
 
 ## Building
 
-### Quick Start (Ubuntu 22.04+ / Debian 12+)
-
 ```bash
-# Install dependencies
-sudo apt install build-essential meson ninja-build pkg-config
-sudo apt install libssl-dev libfftw3-dev libcjson-dev libasound2-dev \
-                 uuid-dev libsrtp2-dev libopus-dev
+# Build tools + libraries (Ubuntu 22.04+/Debian 12+ example)
+sudo apt install build-essential meson ninja-build pkg-config \
+                 libssl-dev libfftw3-dev libcjson-dev libasound2-dev \
+                 uuid-dev libsrtp2-dev libopus-dev libsystemd-dev
 
-# PJSIP must be built from source - see BUILD.md
+# PJSIP must be built from source — see BUILD.md
 
-# Build voip-utility
 meson setup build
 ninja -C build
+# binary at build/voip-utility
 ```
 
-The binary will be at `build/voip-utility`.
-
-### Dependencies
-
-| Dependency | Version | Required | Notes |
-|------------|---------|----------|-------|
-| PJSIP/PJSUA | 2.x | Yes | Must build from source |
-| **OpenSSL** | **3.0+** | Yes | **Critical version requirement** |
-| ALSA | 1.x | Yes | Audio devices |
-| FFTW3 | 3.x | Yes | Single precision (`fftw3f`) |
-| cJSON | 1.x | Yes | JSON parsing |
-| libsrtp2 | 2.x | Yes | SRTP support |
-
-### OpenSSL Version Requirement
-
-**Important:** This project requires OpenSSL 3.0 or later. The PJSIP libraries must be built against the same OpenSSL version.
-
-If you see this error during linking:
-```
-undefined reference to `SSL_get1_peer_certificate'
-```
-
-Your OpenSSL version is too old (1.1.x). See [BUILD.md](BUILD.md) for solutions.
-
-### Detailed Build Instructions
-
-See **[BUILD.md](BUILD.md)** for:
-- Complete dependency installation for all platforms
-- PJSIP build instructions
-- Troubleshooting common build errors
-- Docker build environment
-- Cross-compilation notes
+Requirements: PJSIP/PJSUA 2.x (from source), **OpenSSL 3.0+** (must match the
+PJSIP build), ALSA, FFTW3 (single precision), cJSON, libsrtp2, uuid, and
+libsystemd (for the D-Bus daemon). Opus is optional. See **[BUILD.md](BUILD.md)**
+for full instructions and troubleshooting.
 
 ## Configuration
 
-Create a JSON configuration file with your SIP accounts:
+A JSON config file defines SIP accounts and analysis/TLS settings. Point at it
+with `-c <file>`; without `-c`, `./voip-utility.json`,
+`~/.config/voip-utility/config.json`, and `/etc/voip-utility/config.json` are
+searched.
 
 ```json
 {
   "accounts": [
     {
-      "id": "myphone",
+      "id": "alice",
       "username": "1001",
       "password": "secret",
       "server": "pbx.example.com",
       "port": 5060,
       "transport": "udp",
+      "srtp": "disabled",
       "enabled": true
     }
   ],
   "beep_detection": {
     "min_level_db": -40,
-    "min_duration_sec": 0.1,
-    "max_duration_sec": 1.0,
+    "min_duration_sec": 0.05,
+    "max_duration_sec": 5.0,
+    "target_freq_hz": 0,
     "freq_tolerance_hz": 50
   },
-  "recordings_dir": "./recordings"
+  "tls": {
+    "ca_file": "/path/to/ca.crt",
+    "cert_file": "/path/to/client.crt",
+    "key_file": "/path/to/client.key",
+    "verify_server": false
+  }
 }
 ```
 
-See `examples/config.json` for a complete example.
+**Account fields:** `id` (required), `username` (required), `server` (required),
+`password`, `port` (default 5060), `transport` (`udp`/`tcp`/`tls`), `srtp`
+(`disabled`/`optional`/`mandatory`), `realm`, `display_name`, `proxy` (outbound
+proxy URI), `auth_id` (authorization ID when it differs from `username`),
+`use_sips` (TLS: `sips:` scheme vs `sip:...;transport=tls`), `reg_timeout_sec`,
+`enabled`, and `register` (set to `false` for a **local / peer-to-peer** account
+added without a registrar — see [Peer-to-peer testing](#peer-to-peer--codec-testing)).
 
-## Usage
+**`beep_detection`** tunes tone detection: `min_level_db` (sensitivity),
+`min`/`max_duration_sec` (accepted beep length), `target_freq_hz` (0 = any),
+`freq_tolerance_hz`.
 
-### Register with SIP Server
+**`tls`** provides certificate paths. Note `verify_server` defaults to `false`;
+set it to `true` only with a valid `ca_file`.
 
-Test account registration:
+## Command reference
 
-```bash
-./voip-utility -c config.json register -a myphone
+```
+voip-utility [GLOBAL OPTIONS] <command> [command options]
 ```
 
-Options:
-- `-a, --account` - Account ID from config
-- `-t, --timeout` - Registration timeout (default: 30s)
+Global options must come **before** the command: `-c/--config <file>`,
+`-l/--log-level <level>`, `-v/--verbose`, `-q/--quiet`, `-j/--json` (JSONL event
+output), `--sip-port <n>` (local UDP SIP port), `--codecs <list>` (e.g.
+`"opus/48000/2,PCMU/8000/1"`), `-V/--version`, `-h/--help`.
 
-### Make a Call
-
-Place an outbound call:
-
-```bash
-# Basic call
-./voip-utility -c config.json call -a myphone -u sip:1002@pbx.example.com
-
-# Call with DTMF
-./voip-utility -c config.json call -a myphone -u sip:1002@pbx.example.com -d "123#"
-
-# Call with audio playback
-./voip-utility -c config.json call -a myphone -u sip:1002@pbx.example.com -p audio.wav
-
-# Call with recording
-./voip-utility -c config.json call -a myphone -u sip:1002@pbx.example.com -r recording.wav
-
-# Auto-hangup after duration
-./voip-utility -c config.json call -a myphone -u sip:1002@pbx.example.com --hangup-after 10
-```
-
-Options:
-- `-a, --account` - Account ID to use
-- `-u, --uri` - SIP URI to call
-- `-d, --dtmf` - DTMF digits to send after connect
-- `-p, --play` - WAV file to play
-- `-r, --record` - WAV file to record to
-- `--hangup-after` - Hangup after N seconds
-- `-t, --timeout` - Call timeout (default: 60s)
-
-### Receive Calls
-
-Wait for and answer incoming calls:
+### register — test account registration
 
 ```bash
-# Answer one call
-./voip-utility -c config.json receive -a myphone --auto-answer
-
-# Answer with recording
-./voip-utility -c config.json receive -a myphone --auto-answer -r recording.wav
-
-# Wait for specific duration
-./voip-utility -c config.json receive -a myphone --auto-answer --timeout 120
+voip-utility -c config.json register -a alice
+voip-utility -c config.json register -a alice --unregister
 ```
+`-a/--account` (omit for all enabled), `-t/--timeout <s>` (default 30),
+`-u/--unregister`.
 
-Options:
-- `-a, --account` - Account ID to register
-- `--auto-answer` - Automatically answer calls
-- `--answer-delay` - Delay before answering (ms)
-- `-r, --record` - WAV file to record to
-- `-p, --play` - WAV file to play when answered
-- `-t, --timeout` - How long to wait for calls
-
-### Analyze Audio
-
-Analyze WAV files for frequencies and beeps:
+### call — place an outbound call
 
 ```bash
-# Basic analysis
-./voip-utility -c config.json analyze recording.wav
+# basic
+voip-utility -c config.json call -a alice -u sip:1002@pbx.example.com
 
-# Detect beeps
-./voip-utility -c config.json analyze recording.wav --detect-beeps
-
-# Verbose output
-./voip-utility -c config.json -v analyze recording.wav
+# send DTMF, play a file, record, auto-hangup
+voip-utility -c config.json call -a alice -u sip:1002@pbx.example.com \
+  -d "123#" -p prompt.wav -r out.wav --hangup-after 10
 ```
+`-u/--uri` (required), `-d/--dtmf <digits>`, `-D/--dtmf-delay <ms>` (before sending),
+`-p/--play <wav>`, `-P/--play-delay <ms>`, `-r/--record <wav>`,
+`-H/--hangup-after <s>`, `-t/--timeout <s>` (connect timeout).
 
-### Run Automated Tests
-
-Execute test scenarios defined in JSON:
+### receive — wait for and answer calls
 
 ```bash
-./voip-utility -c config.json test -f tests/my_test.json
+voip-utility -c config.json receive -a bob --auto-answer -r out.wav --timeout 60
 ```
+`-A/--auto-answer`, `-D/--answer-delay <ms>`, `-r/--record <wav>`, `-p/--play <wav>`,
+`-d/--dtmf <digits>` (sent after answer), `-H/--hangup-after <s>`, `-t/--timeout <s>`
+(0 = forever).
 
-Test definition example:
+### analyze — analyze a WAV file
+
+```bash
+voip-utility analyze -b recording.wav      # detect beeps
+voip-utility analyze -s recording.wav      # statistics (default with no flag)
+```
+`-b/--beeps` (list detected beeps + count), `-s/--stats` (frames, peak level,
+average frequency). The file's sample rate is auto-detected. Only 16-bit mono PCM
+WAV is supported; other formats are rejected. Exits 1 on a missing/unreadable file.
+
+### test — run a JSON test scenario
+
+```bash
+voip-utility -c config.json test -f my_test.json
+```
+Exit 0 = passed, 1 = failed. See [Automated testing](#automated-testing).
+
+### daemon — run as a D-Bus service
+
+```bash
+voip-utility -c config.json daemon --session   # user/session bus (default)
+voip-utility -c config.json daemon --system    # system bus
+```
+See [D-Bus daemon](#d-bus-daemon).
+
+### interactive — REPL client of the daemon
+
+```bash
+voip-utility interactive           # connects to a running daemon
+```
+See [Interactive REPL](#interactive-repl).
+
+## Automated testing
+
+Test scenarios are JSON files run with `test -f`. A test drives both call legs
+(caller and receiver) within one process, making a real call through your PBX and
+verifying the results. Two formats are supported.
+
+### Legacy test format
+
+A caller and receiver each perform a list of actions; an `expect` block defines
+pass/fail:
+
 ```json
 {
   "name": "DTMF Test",
   "timeout": 30,
   "caller": {
-    "account": "ext1",
+    "account": "alice",
     "uri": "sip:1002@pbx.example.com",
     "timeout": 10,
     "actions": [
       {"action": "wait", "seconds": 1},
       {"action": "send_dtmf", "digits": "12345"},
-      {"action": "wait", "seconds": 2},
       {"action": "hangup"}
     ]
   },
   "receiver": {
-    "account": "ext2",
+    "account": "bob",
     "auto_answer": true,
     "actions": [
       {"action": "expect_dtmf", "pattern": "12345", "timeout": 10}
     ]
   },
-  "expect": {
-    "connected": true
-  }
+  "expect": { "connected": true }
 }
 ```
 
-See `docs/AUTOMATED_TESTING.md` for complete documentation.
+Actions: `wait`, `send_dtmf`, `expect_dtmf`, `play_audio`, `record_audio`,
+`expect_beeps`, `hangup`. `expect` fields: `connected`, `beep_count`.
 
-## Examples
+### Step-based call-flow format
 
-### Test Call Connectivity
-
-```bash
-# Terminal 1: Start receiver
-./voip-utility -c config.json receive -a ext1 --auto-answer --timeout 30
-
-# Terminal 2: Make call
-./voip-utility -c config.json call -a ext2 -u sip:1001@pbx.local --hangup-after 5
-```
-
-### Test DTMF Through PBX
-
-```bash
-./voip-utility -c config.json test -f examples/dtmf_test.json
-```
-
-### Test Audio Path
-
-```bash
-./voip-utility -c config.json test -f examples/audio_test.json
-```
-
-### Navigate IVR Menu
-
-```bash
-./voip-utility -c config.json call -a myphone -u sip:8000@pbx.local \
-  -d "1" --dtmf-delay 3000 -d "2" --hangup-after 15
-```
-
-### Record Voicemail Greeting
-
-```bash
-./voip-utility -c config.json call -a myphone -u sip:*98@pbx.local \
-  -r voicemail_greeting.wav --hangup-after 30
-```
-
-## Test Actions Reference
-
-| Action | Description | Parameters |
-|--------|-------------|------------|
-| `wait` | Pause execution | `seconds`: duration |
-| `send_dtmf` | Send DTMF tones | `digits`: string (0-9,*,#,A-D) |
-| `expect_dtmf` | Verify received DTMF | `pattern`: string, `timeout`: seconds |
-| `play_audio` | Play WAV file | `file`: path to WAV |
-| `record_audio` | Record to WAV | `file`: path to save WAV |
-| `expect_beeps` | Detect beeps in audio | `count`: number, `frequency`: Hz, `timeout`: seconds |
-| `hangup` | End call | `code`: SIP code (default 200) |
-
-## Automated Test Suite
-
-A comprehensive test suite is provided in the `tests/` directory that exercises all voip-utility features using a self-testing approach (the utility tests itself using two SIP extensions).
-
-### Running the Test Suite
-
-```bash
-# Run all tests
-./tests/run_test_suite.sh
-
-# Run specific tests by number
-./tests/run_test_suite.sh 01 04 07
-
-# Quick tests only (tests 01-05)
-./tests/run_test_suite.sh --quick
-
-# Verbose output (shows detailed PJSIP logs)
-./tests/run_test_suite.sh --verbose
-
-# JSON output (for CI integration)
-./tests/run_test_suite.sh --json
-
-# Stop on first failure
-./tests/run_test_suite.sh --stop-on-fail
-
-# List available tests
-./tests/run_test_suite.sh --list
-```
-
-### Test Coverage
-
-| Test | Description |
-|------|-------------|
-| 01_basic_connection | Basic SIP call connect/disconnect between two extensions |
-| 02_dtmf_send_receive | Caller sends DTMF digits, receiver verifies pattern |
-| 03_dtmf_bidirectional | Both sides send and receive DTMF simultaneously |
-| 04_audio_playback_beep_detect | Play audio file on caller, detect beeps on receiver |
-| 05_single_beep_detect | Single beep detection accuracy verification |
-| 06_multiple_frequencies | Detect tones at different frequencies (400Hz, 1000Hz, 1500Hz) |
-| 07_complex_flow_dtmf_then_audio | Scriptable flow: DTMF sequence followed by audio playback |
-| 08_expect_beeps_then_dtmf | Receiver detects beeps, then expects DTMF |
-| 09_bidirectional_audio | Full-duplex audio testing (both sides play and record) |
-| 10_long_duration_call | Extended call stability test (30+ seconds) |
-| 11_rapid_dtmf_sequence | Full DTMF sequence verification (0-9, *, #) |
-| 12_silence_detection | Verify no false positive beep detection on silence |
-
-### Prerequisites
-
-The test suite requires:
-- Two SIP accounts configured in `examples/config.json` (default: ext6010, ext6011)
-- SIP server accessible at the configured address (default: 192.168.10.10)
-- Test audio files in `test_audio/` directory
-- `recordings/` directory for test recordings (created automatically)
-
-### Creating Custom Tests
-
-Test files are JSON documents that define caller and receiver behavior:
+The recommended format for anything non-trivial. A test is an ordered list of
+**steps**, each with its own pass/fail criteria and timing window — the test
+fails on the first step that misses. A test uses this engine when it has a
+top-level `"steps"` array (otherwise the legacy path runs, so old tests keep
+working).
 
 ```json
 {
-  "name": "My Custom Test",
-  "description": "Description of what this test verifies",
-  "timeout": 30,
-  "caller": {
-    "account": "ext6010",
-    "uri": "sip:6011@192.168.10.10",
-    "timeout": 15,
-    "actions": [
-      {"action": "wait", "seconds": 1},
-      {"action": "send_dtmf", "digits": "123#"},
-      {"action": "play_audio", "file": "test_audio/beep_1000hz.wav"},
-      {"action": "wait", "seconds": 3},
-      {"action": "hangup", "code": 200}
-    ]
-  },
-  "receiver": {
-    "account": "ext6011",
-    "auto_answer": true,
-    "timeout": 20,
-    "actions": [
-      {"action": "record_audio", "file": "recordings/my_test.wav"},
-      {"action": "expect_dtmf", "pattern": "123#", "timeout": 10}
-    ]
-  },
-  "expect": {
-    "connected": true,
-    "beep_count": 1,
-    "beep_frequency": 1000
-  }
+  "name": "IVR flow",
+  "timeout": 60,
+  "caller":   { "account": "alice", "uri": "sip:8000@pbx.example.com" },
+  "receiver": { "account": "bob", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "expect_audio", "min_level_db": -35, "min_duration_ms": 1500, "window_ms": 8000 },
+    { "action": "send_dtmf", "digits": "1", "inter_digit_ms": 150 },
+    { "action": "expect_beep", "count": 3, "frequency": 1000, "tolerance": 150,
+      "cadence_ms": 1000, "cadence_tolerance_ms": 200, "window_ms": 10000 },
+    { "action": "expect_hangup", "min_ms": 0, "max_ms": 30000 }
+  ]
 }
 ```
 
-### Test Expectations
+Each step may set `"role": "receiver"` to act on the receiver leg (default is the
+caller).
 
-The `expect` section defines pass/fail criteria:
+| Step | Kind | Key parameters |
+|------|------|----------------|
+| `make_call` | imperative + outcome | `expect`: `accepted`\|`ringing`\|`rejected`, `timeout_ms` |
+| `answer` / `hangup` | imperative | `code` (default 200) |
+| `wait` | imperative | `seconds` |
+| `send_dtmf` | imperative | `digits`, `inter_digit_ms` |
+| `play_audio` / `record_audio` | imperative | `file` |
+| `expect_state` | expectation | `state`: `connected`\|`ringing`\|`idle`, `min_ms`/`max_ms` |
+| `expect_dtmf` | expectation | `pattern`, `timeout_ms` |
+| `expect_beep` | expectation | `count`, `frequency`/`tolerance`, `cadence_ms`/`cadence_tolerance_ms`, `window_ms` |
+| `expect_audio` | expectation | `min_level_db`, `min_duration_ms`, `window_ms` |
+| `expect_hangup` | expectation | `min_ms`/`max_ms` |
 
-| Field | Description |
-|-------|-------------|
-| `connected` | Verify call was successfully connected |
-| `beep_count` | Number of beeps that should be detected in recording |
-| `beep_frequency` | Expected frequency of detected beeps (Hz) |
-| `dtmf_received` | DTMF pattern that should be received |
+`expect_beep` and `expect_audio` analyze the caller's received audio **live**
+(during the call), so they detect what an IVR/announcement actually sends. With
+`-j/--json`, per-step results are emitted as JSONL `step_started`/`step_completed`
+events. See `docs/AUTOMATED_TESTING.md`, `examples/steps_ivr_test.json`, and
+`tests/integration/steps/`.
 
-## Exit Codes
+## D-Bus daemon
+
+Run voip-utility as a daemon and control it over D-Bus. It owns one SIP endpoint,
+registers the configured accounts, and exposes call control plus live event
+signals. Bus name `com.lce.VoipUtility`, object `/com/lce/VoipUtility`,
+interface `com.lce.VoipUtility.Manager`.
+
+```bash
+voip-utility -c config.json daemon --session &
+busctl --user introspect com.lce.VoipUtility /com/lce/VoipUtility
+```
+
+**Methods** (`i` = call id, `s` = string, `b` = bool):
+
+| Method | Signature | Purpose |
+|---|---|---|
+| `RegisterAccount(s)` | → `b` | (re)register an account by id |
+| `MakeCall(s, s)` | → `i` | place a call (account, uri); returns call id or -1 |
+| `Answer(i, i)` | → `b` | answer (call id, SIP code) |
+| `Hangup(i, i)` | → `b` | hang up (call id, SIP code) |
+| `SendDtmf(i, s)` | → `b` | send DTMF digits |
+| `PlayFile(i, s)` | → `b` | play a WAV into the call |
+| `StartRecord(i, s)` / `StopRecord(i)` | → `b` | record the call |
+| `ListCalls()` | → `a(isss)` | id, state, remote uri, account |
+| `GetCall(i)` | → `bisssxxx` | found, id, state, remote, account, start/connect/end ms |
+
+**Signals:** `CallStateChanged(i,s)`, `IncomingCall(i,s,s)`, `DtmfReceived(i,s)`,
+`BeepDetected(i,d,d,d)` (id, frequency, duration, level), `MediaLevel(i,d,b)`,
+`CallEnded(i,i)`.
+
+```bash
+BUS="com.lce.VoipUtility /com/lce/VoipUtility com.lce.VoipUtility.Manager"
+busctl --user call $BUS MakeCall ss alice sip:1002@pbx.example.com
+busctl --user monitor com.lce.VoipUtility     # watch live events
+```
+
+See `examples/dbus_control_example.sh` and the `packaging/` directory for a
+systemd unit and a system-bus policy file.
+
+## Interactive REPL
+
+`interactive` is a client of a running daemon. It prints live events
+asynchronously while you type commands.
+
+```bash
+voip-utility -c config.json daemon --session &
+voip-utility interactive
+> call alice sip:1002@pbx.example.com
+call id 0
+> [event] call 0 -> calling
+> [event] incoming call 1 from <sip:1001@pbx.example.com>
+> answer 1
+> dtmf 0 123#
+> play 1 prompt.wav
+> hangup 0
+> quit
+```
+Commands: `call`, `answer`, `hangup`, `dtmf`, `play`, `record`, `stoprecord`,
+`register`, `list`, `help`, `quit`.
+
+## Peer-to-peer / codec testing
+
+Two instances can call each other directly with **no PBX**, which is ideal for
+verifying codec negotiation (no transcoding in the media path). Use accounts with
+`"register": false` (added locally, not registered to a registrar) and give each
+instance a distinct `--sip-port`.
+
+```json
+// caller.json (and callee.json, with a different id/username)
+{ "accounts": [ { "id": "pa", "username": "pa", "server": "127.0.0.1",
+                  "transport": "udp", "register": false, "enabled": true } ] }
+```
+
+```bash
+# callee on port 5080, offering only PCMU
+voip-utility -c callee.json --sip-port 5080 --codecs "PCMU/8000/1" \
+  receive -a pb --auto-answer --hangup-after 5 &
+
+# caller on port 5082, dialing the callee directly
+voip-utility -c caller.json --sip-port 5082 --codecs "PCMU/8000/1" \
+  call -a pa -u "sip:pb@127.0.0.1:5080" --hangup-after 2
+```
+
+When media becomes active, both sides log `Call N negotiated codec: <name>/<rate>`.
+If the two sides offer no common codec, no media is established.
+
+## Testing recipes
+
+**Verify two extensions can call each other**
+```bash
+voip-utility -c config.json receive -a bob --auto-answer --hangup-after 5 &
+voip-utility -c config.json call -a alice -u sip:1002@pbx.example.com --hangup-after 2
+# exit 0 = connected
+```
+
+**Navigate / test an IVR** — dial the IVR, confirm the greeting plays, send a
+key, confirm a beep, and that it hangs up (step format):
+```json
+"steps": [
+  { "action": "make_call", "expect": "accepted" },
+  { "action": "expect_audio", "min_level_db": -35, "min_duration_ms": 1500, "window_ms": 8000 },
+  { "action": "send_dtmf", "digits": "1" },
+  { "action": "expect_beep", "count": 1, "frequency": 1000, "window_ms": 6000 },
+  { "action": "expect_hangup", "max_ms": 30000 }
+]
+```
+
+**Verify DTMF end to end (both directions)** — caller→callee with the step format
+(`send_dtmf` on the caller + `expect_dtmf` on the receiver), and callee→caller by
+swapping the roles. Run with `test -f`.
+
+**Detect a voicemail/announcement greeting** — `expect_audio` asserts sustained
+audio above a level for a duration; a silent line fails it.
+
+**Test codec negotiation** — see [Peer-to-peer](#peer-to-peer--codec-testing);
+force a codec on each side and read the logged `negotiated codec`.
+
+**Drive calls from a script** — start the daemon and use `busctl`/`dbus-send` or a
+language binding to make calls and react to `BeepDetected`/`DtmfReceived`/
+`CallStateChanged` signals (see `examples/dbus_control_example.sh`).
+
+**Analyze a recording** — `voip-utility analyze -b recording.wav` reports the
+detected beep count and frequencies; `-s` reports level/frequency statistics.
+
+## Running the test suites
+
+**Unit tests (no PBX):**
+```bash
+meson setup build -Dtests=true
+meson test -C build
+```
+Covers the FFT analyzer (multi-rate), beep detector, config, test parser, event
+bus, live media tap, the expectation evaluator, and the `analyze` command
+(driven end to end with runtime-generated WAVs).
+
+**Legacy JSON scenario suite (needs a PBX):**
+```bash
+./tests/run_test_suite.sh            # all
+./tests/run_test_suite.sh --quick    # a subset
+```
+
+**Multi-instance integration suite (needs a PBX + `busctl`/`jq`):** spawns
+separate instances that call each other, with a positive *and* a negative case
+per feature — registration, connectivity, DTMF (both directions), live beep
+detection, the step vocabulary, and peer-to-peer codec negotiation.
+```bash
+./tests/integration/run_integration.sh            # all scenarios
+./tests/integration/run_integration.sh codec dtmf # selected
+```
+
+## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | Success / Test passed |
-| 1 | Error / Test failed |
+| 0 | Success / test passed |
+| 1 | Error / test failed |
 
 ## Troubleshooting
 
-### Registration fails
-
-- Verify server address and port
-- Check username/password
-- Ensure UDP port 5060 is not blocked
-- Try with `-v` for verbose output
-
-### No audio in calls
-
-- Check RTP ports (default 4000+) are not blocked
-- Verify codec compatibility with PBX
-- Ensure WAV files are correct format (PCM, 8/16kHz, 16-bit mono)
-
-### DTMF not received
-
-- Add delay before sending DTMF (`wait` action)
-- Verify RFC2833 is enabled on PBX
-- Check DTMF mode configuration
-
-### Beeps not detected
-
-- Lower `min_level_db` in config (try -50 or -60)
-- Verify recording contains audio (not silence)
-- Adjust `min_duration_sec` to match beep length
-
-## Project Structure
-
-```
-voip-utility/
-├── src/
-│   ├── main.c              # Entry point
-│   ├── cli/                # Command-line interface
-│   │   ├── cli.c           # Argument parsing
-│   │   ├── cmd_register.c  # Register command
-│   │   ├── cmd_call.c      # Call command
-│   │   ├── cmd_receive.c   # Receive command
-│   │   ├── cmd_analyze.c   # Analyze command
-│   │   └── cmd_test.c      # Test command
-│   ├── core/               # SIP/VoIP core
-│   │   ├── sip_ua.c        # PJSUA wrapper
-│   │   ├── account.c       # Account management
-│   │   ├── call.c          # Call handling
-│   │   ├── dtmf.c          # DTMF send/receive
-│   │   └── media.c         # Audio playback/recording
-│   ├── audio/              # Audio processing
-│   │   ├── analyzer.c      # FFT frequency analysis
-│   │   └── beep_detector.c # Beep detection
-│   ├── config/             # Configuration
-│   │   └── config.c        # JSON config parsing
-│   ├── test/               # Test framework
-│   │   ├── test_parser.c   # Test JSON parser
-│   │   └── test_engine.c   # Test execution
-│   └── util/               # Utilities
-│       ├── error.c         # Error handling
-│       ├── log.c           # Logging
-│       └── time_util.c     # Time utilities
-├── tests/                  # Automated test suite
-│   ├── run_test_suite.sh   # Test runner script
-│   ├── 01_basic_connection.json
-│   ├── 02_dtmf_send_receive.json
-│   ├── ...                 # Additional test cases
-│   └── 12_silence_detection.json
-├── examples/               # Example configs
-├── docs/                   # Documentation
-├── test_audio/             # Test audio files (WAV)
-└── recordings/             # Call recordings output
-```
+- **Registration fails** — check server/port, credentials, and that UDP 5060 (or
+  the TLS port) is reachable; run with `-v`.
+- **No audio / wrong codec** — ensure a common codec with the peer (`--codecs`),
+  and that WAV files are PCM 16-bit mono; check RTP ports aren't blocked.
+- **DTMF not received** — add a short wait before sending; confirm RFC 2833 is
+  enabled on the PBX.
+- **Beeps not detected** — lower `min_level_db` (e.g. -50), verify the recording
+  isn't silence, and check `min_duration_sec` matches the beep length.
+- **`SSL_get1_peer_certificate` link error** — PJSIP/OpenSSL version mismatch; see
+  [BUILD.md](BUILD.md).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues and pull requests.
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Commit your changes (`git commit -am 'Add new feature'`)
-4. Push to the branch (`git push origin feature/my-feature`)
-5. Open a Pull Request
-
-### Development Setup
-
-```bash
-# Clone and build
-git clone https://github.com/yourusername/voip-utility.git
-cd voip-utility
-meson setup build
-ninja -C build
-
-# Run test suite
-./tests/run_test_suite.sh
-```
-
-### Code Style
-
-- Use 4-space indentation
-- Follow existing code patterns
-- Add comments for complex logic
-- Update documentation for new features
+MIT — see [LICENSE](LICENSE).

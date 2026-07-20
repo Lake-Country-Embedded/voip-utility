@@ -11,6 +11,12 @@
 #include "util/time_util.h"
 #include <string.h>
 #include <stdio.h>
+#include <pthread.h>
+
+/* Guards the per-call DTMF buffer: PJSUA appends digits on a worker thread
+ * while the main thread scans it. Held only for the buffer copy, never across
+ * PJSIP calls. */
+static pthread_mutex_t g_dtmf_lock = PTHREAD_MUTEX_INITIALIZER;
 
 const char *vu_call_state_name(vu_call_state_t state)
 {
@@ -60,9 +66,13 @@ void vu_call_manager_cleanup(vu_call_manager_t *mgr)
 static vu_call_t *find_free_slot(vu_call_manager_t *mgr)
 {
     for (int i = 0; i < VU_MAX_CALLS; i++) {
-        if (mgr->calls[i].pjsua_id == PJSUA_INVALID_ID &&
-            mgr->calls[i].state == VU_CALL_STATE_NULL) {
-            return &mgr->calls[i];
+        vu_call_t *c = &mgr->calls[i];
+        /* Reclaim disconnected slots (handle released) so a long-lived daemon
+         * doesn't exhaust the pool; callers memset the slot before reuse. */
+        if (c->pjsua_id == PJSUA_INVALID_ID &&
+            (c->state == VU_CALL_STATE_NULL ||
+             c->state == VU_CALL_STATE_DISCONNECTED)) {
+            return c;
         }
     }
     return NULL;
@@ -163,6 +173,13 @@ vu_error_t vu_call_hangup(vu_call_t *call, int code)
         return VU_OK;  /* Already hung up */
     }
 
+    /* Free media while the handle is still valid: invalidating pjsua_id below
+     * (to prevent a double hangup) stops the DISCONNECTED callback from doing
+     * this cleanup itself, so it must happen here or the media would leak. */
+    vu_media_stop_recording(call);
+    vu_media_stop_playback(call, -1);
+    vu_media_stop_tap(call);
+
     /* Mark as invalid before calling PJSIP to prevent double-hangup */
     call->pjsua_id = PJSUA_INVALID_ID;
 
@@ -179,6 +196,15 @@ vu_error_t vu_call_hangup(vu_call_t *call, int code)
 void vu_call_hangup_all(vu_call_manager_t *mgr)
 {
     if (!mgr) return;
+
+    for (int i = 0; i < VU_MAX_CALLS; i++) {
+        if (mgr->calls[i].pjsua_id != PJSUA_INVALID_ID) {
+            /* Release media before dropping the handle (see vu_call_hangup). */
+            vu_media_stop_recording(&mgr->calls[i]);
+            vu_media_stop_playback(&mgr->calls[i], -1);
+            vu_media_stop_tap(&mgr->calls[i]);
+        }
+    }
 
     pjsua_call_hangup_all();
 
@@ -319,6 +345,7 @@ void vu_call_on_state_change(vu_call_t *call, pjsua_call_info *ci)
         /* Cleanup media before marking call as disconnected */
         vu_media_stop_recording(call);
         vu_media_stop_playback(call, -1);
+        vu_media_stop_tap(call);
         call->state = VU_CALL_STATE_DISCONNECTED;
         call->end_time_ms = vu_time_now_ms();
         call->pjsua_id = PJSUA_INVALID_ID;
@@ -339,6 +366,17 @@ void vu_call_on_media_state(vu_call_t *call, pjsua_call_info *ci)
     case PJSUA_CALL_MEDIA_ACTIVE:
         call->media_state = VU_CALL_MEDIA_ACTIVE;
         call->conf_port = ci->conf_slot;
+        /* Record the negotiated audio codec (e.g. "PCMU/8000"). */
+        {
+            pjsua_stream_info si;
+            if (pjsua_call_get_stream_info(ci->id, 0, &si) == PJ_SUCCESS &&
+                si.type == PJMEDIA_TYPE_AUDIO) {
+                const pj_str_t *enc = &si.info.aud.fmt.encoding_name;
+                snprintf(call->codec, sizeof(call->codec), "%.*s/%u",
+                         (int)enc->slen, enc->ptr, si.info.aud.fmt.clock_rate);
+                VU_LOG_INFO("Call %d negotiated codec: %s", ci->id, call->codec);
+            }
+        }
         break;
     case PJSUA_CALL_MEDIA_LOCAL_HOLD:
         call->media_state = VU_CALL_MEDIA_LOCAL_HOLD;
@@ -402,12 +440,14 @@ void vu_call_on_dtmf_digit(vu_call_t *call, char digit, int duration_ms)
     VU_LOG_INFO("Received DTMF digit '%c' (duration=%dms) on call %d",
                 digit, duration_ms, call->pjsua_id);
 
+    pthread_mutex_lock(&g_dtmf_lock);
     if (call->dtmf_count < VU_MAX_DTMF_DIGITS) {
         call->dtmf_buffer[call->dtmf_count++] = digit;
         call->dtmf_buffer[call->dtmf_count] = '\0';
     } else {
         VU_LOG_WARN("DTMF buffer full, discarding digit '%c'", digit);
     }
+    pthread_mutex_unlock(&g_dtmf_lock);
 }
 
 const char *vu_call_get_dtmf_digits(const vu_call_t *call)
@@ -439,13 +479,17 @@ vu_error_t vu_call_wait_dtmf(vu_call_t *call, const char *pattern, int timeout_s
     vu_timer_start(&timer, timeout_sec * 1000);
 
     while (!vu_timer_expired(&timer)) {
-        /* Check if buffer contains pattern */
-        if (call->dtmf_count >= (int)pattern_len) {
-            const char *found = strstr(call->dtmf_buffer, pattern);
-            if (found) {
-                VU_LOG_INFO("DTMF pattern '%s' matched", pattern);
-                return VU_OK;
-            }
+        /* Snapshot the buffer under the lock, then match on the copy so we
+         * never scan a string being appended to by the worker thread. */
+        char snapshot[VU_MAX_DTMF_DIGITS + 1];
+        pthread_mutex_lock(&g_dtmf_lock);
+        int have = call->dtmf_count;
+        memcpy(snapshot, call->dtmf_buffer, (size_t)have + 1);
+        pthread_mutex_unlock(&g_dtmf_lock);
+
+        if (have >= (int)pattern_len && strstr(snapshot, pattern)) {
+            VU_LOG_INFO("DTMF pattern '%s' matched", pattern);
+            return VU_OK;
         }
 
         /* Check if call is still active */

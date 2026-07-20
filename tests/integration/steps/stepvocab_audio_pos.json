@@ -1,0 +1,9 @@
+{ "name": "step expect_audio (pos: sustained tone)", "timeout": 30,
+  "caller":   { "account": "ext6010", "uri": "sip:6011@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "play_audio", "role": "receiver", "file": "test_audio/long_tone.wav" },
+    { "action": "expect_audio", "role": "caller", "min_level_db": -55, "min_duration_ms": 800, "window_ms": 9000 },
+    { "action": "hangup" } ] }

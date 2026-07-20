@@ -1,0 +1,20 @@
+# systemd unit for the voip-utility D-Bus control daemon.
+#
+# Session/user service (default): install to ~/.config/systemd/user/ and run
+#   systemctl --user enable --now voip-utility
+# For a system service on the system bus, change --session to --system, install
+# the D-Bus policy (com.lce.VoipUtility.conf), and place this under
+# /etc/systemd/system/.
+
+[Unit]
+Description=voip-utility SIP D-Bus control daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/voip-utility -c /etc/voip-utility/config.json daemon --session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,10 +1,13 @@
 # Build directory
 build/
 builddir/
+build-*/
 
 # Meson subprojects (keep .wrap files)
 subprojects/cjson/
+subprojects/unity/
 subprojects/packagecache/
+subprojects/*.wraplock
 
 # Recordings (test outputs)
 recordings/*.wav

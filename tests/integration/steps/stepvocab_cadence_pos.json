@@ -1,0 +1,9 @@
+{ "name": "step expect_beep cadence (pos)", "timeout": 30,
+  "caller":   { "account": "ext6010", "uri": "sip:6011@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "play_audio", "role": "receiver", "file": "test_audio/three_beeps.wav" },
+    { "action": "expect_beep", "role": "caller", "count": 3, "frequency": 1000, "tolerance": 250, "cadence_ms": 500, "cadence_tolerance_ms": 300, "window_ms": 10000 },
+    { "action": "hangup" } ] }

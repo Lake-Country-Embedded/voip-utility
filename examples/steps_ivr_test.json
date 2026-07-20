@@ -1,0 +1,26 @@
+{
+  "name": "Steps: IVR / announcement flow (example)",
+  "description": "Illustrates the step-based call-flow format with per-step pass/fail criteria. Point the caller URI at an IVR/announcement extension. Every expect_* step has its own timing window; the test fails on the first step that misses its criteria.",
+  "timeout": 60,
+  "caller":   { "account": "ext6010", "uri": "sip:8000@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000,
+      "label": "dial IVR" },
+
+    { "action": "expect_state", "state": "connected", "min_ms": 0, "max_ms": 5000,
+      "label": "connect within 5s" },
+
+    { "action": "expect_audio", "min_level_db": -35, "min_duration_ms": 1500,
+      "window_ms": 8000, "label": "greeting plays" },
+
+    { "action": "send_dtmf", "digits": "1", "inter_digit_ms": 150,
+      "label": "choose menu option 1" },
+
+    { "action": "expect_beep", "count": 1, "frequency": 1000, "tolerance": 150,
+      "window_ms": 6000, "label": "confirmation beep" },
+
+    { "action": "expect_hangup", "min_ms": 0, "max_ms": 30000,
+      "label": "IVR disconnects within 30s" }
+  ]
+}

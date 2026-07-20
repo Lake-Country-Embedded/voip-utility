@@ -19,6 +19,7 @@ typedef enum {
     VU_CMD_TEST,
     VU_CMD_INTERACTIVE,
     VU_CMD_ANALYZE,
+    VU_CMD_DAEMON,
     VU_CMD_HELP,
     VU_CMD_VERSION
 } vu_command_t;
@@ -77,6 +78,7 @@ typedef struct vu_test_opts {
 /* Interactive command options */
 typedef struct vu_interactive_opts {
     const char *account_id;     /* Default account to use */
+    bool system_bus;            /* Connect to the daemon on the system bus */
 } vu_interactive_opts_t;
 
 /* Analyze command options */
@@ -86,6 +88,11 @@ typedef struct vu_analyze_opts {
     bool show_dtmf;             /* Show detected DTMF */
     bool show_stats;            /* Show audio statistics */
 } vu_analyze_opts_t;
+
+/* Daemon command options */
+typedef struct vu_daemon_opts {
+    bool system_bus;            /* Use the system bus (default: session/user bus) */
+} vu_daemon_opts_t;
 
 /* Parsed CLI arguments */
 typedef struct vu_cli_args {
@@ -99,6 +106,7 @@ typedef struct vu_cli_args {
         vu_test_opts_t test;
         vu_interactive_opts_t interactive;
         vu_analyze_opts_t analyze;
+        vu_daemon_opts_t daemon;
     } cmd;
 } vu_cli_args_t;
 
@@ -135,5 +143,6 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config);
 int vu_cmd_test(const vu_cli_args_t *args, vu_config_t *config);
 int vu_cmd_interactive(const vu_cli_args_t *args, vu_config_t *config);
 int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config);
+int vu_cmd_daemon(const vu_cli_args_t *args, vu_config_t *config);
 
 #endif /* VU_CLI_H */

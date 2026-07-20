@@ -148,6 +148,36 @@ vu_error_t vu_account_register(vu_account_t *account)
         return VU_ERR_NOT_INITIALIZED;
     }
 
+    /* Local / peer-to-peer account: add to the endpoint bound to a transport,
+     * without registering to a registrar. Enables direct P2P calls (e.g. codec
+     * testing) that don't need a PBX. */
+    if (account->config.no_register) {
+        pjsua_transport_id tid;
+        switch (account->config.transport) {
+        case VU_TRANSPORT_TCP: tid = vu_ua_get_tcp_transport_id(); break;
+        case VU_TRANSPORT_TLS: tid = vu_ua_get_tls_transport_id(); break;
+        default:               tid = vu_ua_get_udp_transport_id(); break;
+        }
+        if (tid < 0) {
+            VU_SET_ERROR(VU_ERR_SIP_TRANSPORT, "No transport for local account %s",
+                         account->config.id);
+            return VU_ERR_SIP_TRANSPORT;
+        }
+        pjsua_acc_id acc_id;
+        pj_status_t st = pjsua_acc_add_local(tid, PJ_TRUE, &acc_id);
+        if (st != PJ_SUCCESS) {
+            VU_SET_PJSIP_ERROR(VU_ERR_SIP_ACCOUNT, st,
+                               "Failed to add local account %s", account->config.id);
+            return VU_ERR_SIP_ACCOUNT;
+        }
+        account->pjsua_id = acc_id;
+        account->state = VU_ACCOUNT_STATE_REGISTERED;   /* ready for calls */
+        account->registration_time_ms = vu_time_now_ms();
+        VU_LOG_INFO("Added local (no-register) account %s on transport %d",
+                    account->config.id, tid);
+        return VU_OK;
+    }
+
     /* Build SIP URI */
     char id_uri[512];
     char registrar_uri[512];
@@ -374,7 +404,10 @@ void vu_account_on_reg_state(vu_account_t *account, int code, const char *reason
         account->state = VU_ACCOUNT_STATE_REGISTERED;
         account->registration_time_ms = vu_time_now_ms();
         VU_LOG_INFO("Account %s registered successfully", account->config.id);
-    } else if (code >= 400) {
+    } else if (code >= 300) {
+        /* Anything >= 300 (redirects and errors alike) is a terminal outcome
+         * for our purposes; treat it as failure so waiters resolve instead of
+         * hanging in REGISTERING until timeout. */
         account->state = VU_ACCOUNT_STATE_REGISTRATION_FAILED;
         VU_LOG_ERROR("Account %s registration failed: %d %s",
                      account->config.id, code, reason ? reason : "");

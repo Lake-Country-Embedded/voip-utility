@@ -11,6 +11,63 @@ The test framework allows you to define call scenarios in JSON files that specif
 
 Tests run both parties within a single process, making calls through your PBX and verifying the results automatically.
 
+There are two test formats:
+
+- **Legacy format** (`caller`/`receiver`/`actions` + `expect`), documented below.
+- **Step format** (`steps`), an event-driven model where each step carries its
+  own pass/fail criteria and timing windows — see the next section. A test uses
+  the step engine when it has a top-level `"steps"` array; otherwise the legacy
+  path runs, so existing tests keep working unchanged.
+
+## Step-Based Call-Flow Format
+
+Define an ordered list of steps; each expectation step has explicit criteria and
+its own timing window, and the test fails on the first step that misses. This
+suits IVR navigation, announcement/greeting detection, timeout testing, and
+beep-cadence verification.
+
+```json
+{
+  "name": "IVR flow",
+  "timeout": 60,
+  "caller":   { "account": "ext6010", "uri": "sip:8000@192.168.10.10" },
+  "receiver": { "account": "ext6011", "auto_answer": true },
+  "steps": [
+    { "action": "make_call", "expect": "accepted", "timeout_ms": 10000 },
+    { "action": "expect_state", "state": "connected", "max_ms": 5000 },
+    { "action": "expect_audio", "min_level_db": -35, "min_duration_ms": 1500, "window_ms": 8000 },
+    { "action": "send_dtmf", "digits": "1", "inter_digit_ms": 150 },
+    { "action": "expect_beep", "count": 3, "frequency": 1000, "tolerance": 150, "cadence_ms": 1000, "window_ms": 10000 },
+    { "action": "expect_hangup", "min_ms": 0, "max_ms": 30000 }
+  ]
+}
+```
+
+Each step may set `"role": "receiver"` to act on the receiver leg (default is the
+caller). Step types:
+
+| Step | Kind | Key parameters |
+|------|------|----------------|
+| `make_call` | imperative + outcome | `expect`: `accepted`\|`ringing`\|`rejected`, `timeout_ms` |
+| `answer` | imperative | `code` (default 200) |
+| `hangup` | imperative | `code` (default 200) |
+| `wait` | imperative | `seconds` |
+| `send_dtmf` | imperative | `digits`, `inter_digit_ms` (gap between tones) |
+| `play_audio` | imperative | `file` |
+| `record_audio` | imperative | `file` |
+| `expect_state` | expectation | `state`: `connected`\|`ringing`\|`idle`, `min_ms`/`max_ms` |
+| `expect_dtmf` | expectation | `pattern`, `timeout_ms` |
+| `expect_beep` | expectation | `count`, `frequency`/`tolerance`, `cadence_ms`/`cadence_tolerance_ms`, `window_ms` |
+| `expect_audio` | expectation | `min_level_db`, `min_duration_ms`, `window_ms` |
+| `expect_hangup` | expectation | `min_ms`/`max_ms` |
+
+`expect_beep` and `expect_audio` analyze the caller's received audio **live**
+(via a media tap attached to the call), so they detect what an IVR/announcement
+sends during the call rather than only from a post-call recording. Per-step
+pass/fail, timing, and reasons are logged, and emitted as JSONL
+`step_started`/`step_completed` events when `--json` is set. See
+`examples/steps_ivr_test.json` and `tests/steps_beep_flow.json`.
+
 ## Quick Start
 
 Run a test with:
@@ -567,6 +624,52 @@ A comprehensive test suite is provided with a full-featured test runner script:
 # List available tests
 ./tests/run_test_suite.sh --list
 ```
+
+### Multi-Instance Self-Test Harness
+
+`tests/integration/run_integration.sh` is a fully automated harness that spawns
+**separate `voip-utility` processes** which call each other through the PBX (a
+`receive` callee, and a `call`/`daemon` caller). It has a **positive and a
+negative** case for every feature, so a regression that breaks detection is
+caught too:
+
+| Feature | Positive | Negative |
+|---|---|---|
+| Registration | valid account registers | wrong password rejected |
+| Registration (TLS) | TLS account registers | — |
+| Call connect | connects to answering callee | unknown extension rejected |
+| Daemon MakeCall | valid account returns a call id | unknown account returns -1 |
+| DTMF (callee→caller) | digits received correctly | no spurious DTMF when none sent |
+| Live beep | 3 beeps detected over D-Bus | 0 beeps detected on silence |
+| `expect_dtmf` (caller→callee) | pattern received | wrong pattern → fails |
+| `expect_audio` | sustained tone detected | silence → fails |
+| `expect_beep` cadence | 3 beeps at expected cadence | wrong cadence → fails |
+| `expect_hangup` | remote hangup detected | no hangup → times out (fails) |
+| Codec (P2P) | each of PCMU/PCMA/GSM/G722/opus negotiates; common codec picked from a list | incompatible codecs → no media |
+
+DTMF is exercised **both directions**: callee→caller via the multi-instance
+daemon/receive pair, and caller→callee via the step engine (`send_dtmf` on the
+caller + `expect_dtmf` on the receiver). The `expect_*` rows are live runs of the
+step vocabulary (`tests/integration/steps/*.json`) via `voip-utility test -f`;
+each has a positive JSON that must pass and a negative JSON that must fail.
+
+```bash
+tests/integration/run_integration.sh                 # all scenarios
+tests/integration/run_integration.sh dtmf beep codec # selected scenarios
+```
+
+Requires `jq` and `busctl` (uses the D-Bus daemon on the session bus) plus a
+reachable Asterisk for the PBX scenarios. The **codec** scenario is
+peer-to-peer: two *local* (no-registrar) instances call each other directly on
+localhost, so codec negotiation happens end-to-end with **no Asterisk in the
+media path** — it needs no PBX. Configs for the PBX scenarios are generated from
+`testing/config/environment.json`.
+
+**Local / peer-to-peer accounts.** An account with `"register": false` is added
+to the endpoint without registering to a registrar; combined with the global
+`--sip-port`, two instances can call each other directly
+(`call -u sip:x@127.0.0.1:<port>`). The negotiated codec is logged as
+`Call N negotiated codec: <name>/<rate>` when media becomes active.
 
 ### Pre-built Test Suite
 

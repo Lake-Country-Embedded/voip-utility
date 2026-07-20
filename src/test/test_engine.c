@@ -5,15 +5,21 @@
 
 #include "test/test_engine.h"
 #include "test/test_parser.h"
+#include "test/condition_eval.h"
+#include "test/action_executor.h"
 #include "core/sip_ua.h"
 #include "core/account.h"
 #include "core/call.h"
 #include "core/dtmf.h"
 #include "core/media.h"
+#include "core/event_bus.h"
+#include "core/media_tap.h"
 #include "audio/analyzer.h"
 #include "audio/beep_detector.h"
 #include "util/log.h"
 #include "util/time_util.h"
+#include "util/json_output.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,6 +41,10 @@ struct vu_test_engine {
     int caller_action_index;
     int receiver_action_index;
     uint64_t test_start_time_ms;
+
+    /* Step-engine state (used when the test uses the "steps" format). */
+    vu_event_bus_t *bus;
+    vu_media_tap_t *tap;
 };
 
 const char *vu_test_status_name(vu_test_status_t status)
@@ -83,6 +93,320 @@ static void on_dtmf_digit(int call_id, char digit, int duration_ms)
     vu_call_t *call = vu_call_find_by_pjsua_id(&g_engine->call_mgr, call_id);
     if (call) {
         vu_call_on_dtmf_digit(call, digit, duration_ms);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Step-engine (new "steps" format): PJSUA callbacks push events onto the bus,
+ * and the step loop drains them through condition_eval criteria.
+ * ------------------------------------------------------------------------- */
+
+static int map_call_state(int pjsip_state)
+{
+    switch (pjsip_state) {
+    case PJSIP_INV_STATE_CALLING:      return VU_CS_CALLING;
+    case PJSIP_INV_STATE_INCOMING:     return VU_CS_CALLING;
+    case PJSIP_INV_STATE_EARLY:        return VU_CS_RINGING;
+    case PJSIP_INV_STATE_CONNECTING:   return VU_CS_CALLING;
+    case PJSIP_INV_STATE_CONFIRMED:    return VU_CS_CONNECTED;
+    case PJSIP_INV_STATE_DISCONNECTED: return VU_CS_DISCONNECTED;
+    default:                           return VU_CS_IDLE;
+    }
+}
+
+static void eng_on_call_state(int call_id, int state, int code, const char *reason)
+{
+    (void)reason;
+    if (!g_engine || !g_engine->bus) return;
+    int cs = map_call_state(state);
+
+    vu_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.type = VU_EV_CALL_STATE;
+    e.call_id = call_id;
+    e.ts_ms = vu_time_now_ms();
+    e.u.call_state.state = cs;
+    e.u.call_state.last_status = code;
+    vu_event_bus_push(g_engine->bus, &e);
+
+    if (cs == VU_CS_DISCONNECTED) {
+        vu_event_t end;
+        memset(&end, 0, sizeof(end));
+        end.type = VU_EV_CALL_ENDED;
+        end.call_id = call_id;
+        end.ts_ms = e.ts_ms;
+        end.u.ended.code = code;
+        vu_event_bus_push(g_engine->bus, &end);
+    }
+}
+
+static void eng_on_media_state(int call_id, int media_status)
+{
+    if (!g_engine || !g_engine->bus) return;
+    vu_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.type = VU_EV_MEDIA_STATE;
+    e.call_id = call_id;
+    e.ts_ms = vu_time_now_ms();
+    e.u.media_state.media_status = media_status;
+    vu_event_bus_push(g_engine->bus, &e);
+}
+
+static void eng_on_dtmf(int call_id, char digit, int duration_ms)
+{
+    if (!g_engine) return;
+    vu_call_t *call = vu_call_find_by_pjsua_id(&g_engine->call_mgr, call_id);
+    if (call) vu_call_on_dtmf_digit(call, digit, duration_ms);   /* keep buffer too */
+
+    if (!g_engine->bus) return;
+    vu_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.type = VU_EV_DTMF;
+    e.call_id = call_id;
+    e.ts_ms = vu_time_now_ms();
+    e.u.dtmf.digit = digit;
+    e.u.dtmf.duration_ms = duration_ms;
+    vu_event_bus_push(g_engine->bus, &e);
+}
+
+static void eng_on_incoming(int call_id, const char *from_uri, const char *to_uri)
+{
+    if (!g_engine) return;
+
+    vu_call_t *call = vu_call_find_by_pjsua_id(&g_engine->call_mgr, call_id);
+    if (!call) {
+        pjsua_call_info ci;
+        pjsua_call_get_info(call_id, &ci);
+        call = vu_call_on_incoming(&g_engine->call_mgr, call_id, &ci);
+    }
+    if (!call) return;
+    g_engine->receiver_call = call;
+
+    if (g_engine->bus) {
+        vu_event_t e;
+        memset(&e, 0, sizeof(e));
+        e.type = VU_EV_INCOMING_CALL;
+        e.call_id = call_id;
+        e.ts_ms = vu_time_now_ms();
+        strncpy(e.u.incoming.from, from_uri ? from_uri : "", sizeof(e.u.incoming.from) - 1);
+        strncpy(e.u.incoming.to, to_uri ? to_uri : "", sizeof(e.u.incoming.to) - 1);
+        vu_event_bus_push(g_engine->bus, &e);
+    }
+
+    if (g_engine->test_def && g_engine->test_def->receiver.auto_answer) {
+        VU_LOG_INFO("Test: auto-answering incoming call");
+        vu_call_answer(call, 200);
+    }
+}
+
+static bool is_expectation_step(vu_step_type_t t)
+{
+    return t == VU_STEP_EXPECT_STATE || t == VU_STEP_EXPECT_DTMF ||
+           t == VU_STEP_EXPECT_BEEP  || t == VU_STEP_EXPECT_AUDIO ||
+           t == VU_STEP_EXPECT_HANGUP;
+}
+
+/* vu_call_state_t -> vu_call_status_t (event-space). */
+static int map_vu_call_state(vu_call_state_t s)
+{
+    switch (s) {
+    case VU_CALL_STATE_CALLING:      return VU_CS_CALLING;
+    case VU_CALL_STATE_EARLY:        return VU_CS_RINGING;
+    case VU_CALL_STATE_CONNECTING:   return VU_CS_CALLING;
+    case VU_CALL_STATE_CONFIRMED:    return VU_CS_CONNECTED;
+    case VU_CALL_STATE_DISCONNECTED: return VU_CS_DISCONNECTED;
+    default:                         return VU_CS_IDLE;
+    }
+}
+
+/* expect_state "state" string -> vu_call_status_t (mirrors condition_eval). */
+static int status_from_name(const char *s)
+{
+    if (!s) return VU_CS_CONNECTED;
+    if (strcmp(s, "connected") == 0) return VU_CS_CONNECTED;
+    if (strcmp(s, "ringing") == 0)   return VU_CS_RINGING;
+    if (strcmp(s, "calling") == 0)   return VU_CS_CALLING;
+    if (strcmp(s, "idle") == 0 || strcmp(s, "disconnected") == 0) return VU_CS_DISCONNECTED;
+    return VU_CS_CONNECTED;
+}
+
+/* Discard queued events so an expectation only sees events from now on. */
+static void flush_bus(vu_test_engine_t *engine)
+{
+    vu_event_t ev;
+    while (vu_event_bus_try_pop(engine->bus, &ev)) { /* drop */ }
+}
+
+/* Lazily create + attach the live analysis tap to the caller call. */
+static void ensure_caller_tap(vu_test_engine_t *engine)
+{
+    if (engine->tap || !engine->caller_call) return;
+
+    vu_beep_config_t bc = engine->config->beep;
+    engine->tap = vu_media_tap_create(engine->bus, 16000, 512, &bc,
+                                      engine->caller_call->pjsua_id);
+    if (!engine->tap) {
+        VU_LOG_WARN("Test: failed to create analysis tap");
+        return;
+    }
+    for (int i = 0; i < 30 && vu_is_running(); i++) {
+        if (vu_media_start_tap(engine->caller_call, engine->tap) == VU_OK) {
+            VU_LOG_INFO("Test: analysis tap attached");
+            return;
+        }
+        vu_sleep_ms(100);   /* wait for media to become active */
+    }
+    VU_LOG_WARN("Test: could not attach analysis tap (no active media)");
+}
+
+/* Run an expectation criterion, draining events until it resolves or its
+ * deadline passes. Returns true on pass; fills reason_out/actual_out. */
+static bool run_expectation(vu_test_engine_t *engine, const vu_step_t *st,
+                            int call_id, uint64_t overall_deadline,
+                            char *reason_out, size_t reason_sz, double *actual_out)
+{
+    flush_bus(engine);
+
+    uint64_t start = vu_time_now_ms();
+    vu_criterion_t *c = vu_criterion_create(st, call_id, start);
+    if (!c) {
+        snprintf(reason_out, reason_sz, "internal: step is not an expectation");
+        return false;
+    }
+    uint64_t dl = vu_criterion_deadline(c);
+    if (dl > overall_deadline) dl = overall_deadline;
+
+    vu_crit_status_t vs = vu_criterion_status(c, vu_time_now_ms());
+    while (vs == VU_CRIT_PENDING && vu_is_running()) {
+        uint64_t now = vu_time_now_ms();
+        if (now >= dl) break;
+        int wait_ms = (int)(dl - now);
+        if (wait_ms > 100) wait_ms = 100;
+
+        vu_event_t ev;
+        if (vu_event_bus_wait(engine->bus, wait_ms, &ev)) {
+            vu_criterion_on_event(c, &ev, vu_time_now_ms());
+        }
+        vs = vu_criterion_status(c, vu_time_now_ms());
+    }
+    vs = vu_criterion_status(c, vu_time_now_ms());
+
+    strncpy(reason_out, vu_criterion_reason(c), reason_sz - 1);
+    reason_out[reason_sz - 1] = '\0';
+    *actual_out = vu_criterion_actual_ms(c);
+
+    if (st->type == VU_STEP_EXPECT_BEEP && vs == VU_CRIT_PASSED) {
+        engine->result.beeps_detected = st->count;
+    }
+    vu_criterion_destroy(c);
+    return vs == VU_CRIT_PASSED;
+}
+
+/* Execute the ordered step list, recording per-step pass/fail + timing. */
+static void run_steps(vu_test_engine_t *engine)
+{
+    vu_test_definition_t *def = engine->test_def;
+    uint64_t overall_ms = (uint64_t)(def->timeout_sec > 0 ? def->timeout_sec : 60) * 1000;
+    uint64_t overall_deadline = engine->test_start_time_ms + overall_ms;
+
+    bool all_passed = true;
+    int failed = 0;
+
+    for (int i = 0; i < def->step_count && vu_is_running(); i++) {
+        vu_step_t *st = &def->steps[i];
+        const char *tname = vu_step_type_name(st->type);
+
+        char label[128];
+        snprintf(label, sizeof(label), "%s%s%s", tname,
+                 st->label[0] ? " " : "", st->label);
+        VU_LOG_INFO("Step %d/%d: %s", i + 1, def->step_count, label);
+        vu_json_output(vu_json_event_step_started(label));
+
+        vu_call_t *target = (st->role == VU_ROLE_RECEIVER)
+                            ? engine->receiver_call : engine->caller_call;
+
+        bool ok = true;
+        char reason[192] = "";
+        double actual = 0;
+
+        if (st->type == VU_STEP_MAKE_CALL) {
+            vu_call_t *newc = NULL;
+            vu_error_t e = vu_action_execute(&engine->call_mgr, engine->caller_account,
+                                             def->caller.uri, st, NULL, &newc);
+            if (e != VU_OK || !newc) {
+                ok = false;
+                snprintf(reason, sizeof(reason), "make_call failed: %s", vu_get_last_error());
+            } else {
+                engine->caller_call = newc;
+                ok = run_expectation(engine, st, newc->pjsua_id, overall_deadline,
+                                     reason, sizeof(reason), &actual);
+                if (ok && strcmp(st->str, "rejected") != 0) {
+                    engine->result.connected = true;
+                    ensure_caller_tap(engine);
+                }
+            }
+        } else if (st->type == VU_STEP_EXPECT_STATE && target &&
+                   map_vu_call_state(target->state) == status_from_name(st->str)) {
+            /* Already in the requested state (e.g. connected right after a
+             * make_call): no further transition event will fire, so pass. */
+            ok = true;
+            snprintf(reason, sizeof(reason), "already in state '%s'", st->str);
+            VU_LOG_INFO("  (already in state '%s')", st->str);
+        } else if (st->type == VU_STEP_EXPECT_HANGUP && target &&
+                   target->state == VU_CALL_STATE_DISCONNECTED) {
+            /* Remote already hung up before this step armed (the CALL_ENDED
+             * event was drained and the call id invalidated). Pass. */
+            ok = true;
+            snprintf(reason, sizeof(reason), "call already hung up");
+            VU_LOG_INFO("  (call already hung up)");
+        } else if (st->type == VU_STEP_EXPECT_DTMF && target && st->str[0] &&
+                   strstr(vu_call_get_dtmf_digits(target), st->str)) {
+            /* Digits sent by a preceding send_dtmf step were already received
+             * and buffered before this step armed. Match against the buffer. */
+            ok = true;
+            snprintf(reason, sizeof(reason), "DTMF '%s' already received", st->str);
+            VU_LOG_INFO("  (DTMF '%s' already received)", st->str);
+        } else if (is_expectation_step(st->type)) {
+            if ((st->type == VU_STEP_EXPECT_BEEP || st->type == VU_STEP_EXPECT_AUDIO) &&
+                st->role == VU_ROLE_CALLER) {
+                ensure_caller_tap(engine);
+            }
+            int cid = target ? target->pjsua_id : -1;
+            ok = run_expectation(engine, st, cid, overall_deadline,
+                                 reason, sizeof(reason), &actual);
+        } else {
+            vu_error_t e = vu_action_execute(&engine->call_mgr, engine->caller_account,
+                                             def->caller.uri, st, target, NULL);
+            if (e != VU_OK) {
+                ok = false;
+                snprintf(reason, sizeof(reason), "%s failed: %s", tname, vu_get_last_error());
+            }
+        }
+
+        if (ok) {
+            if (actual > 0)
+                VU_LOG_INFO("  PASS (%.0f ms)", actual);
+            else
+                VU_LOG_INFO("  PASS");
+        } else {
+            all_passed = false;
+            failed++;
+            VU_LOG_ERROR("  FAIL: %s", reason);
+            if (!engine->result.error_message[0]) {
+                snprintf(engine->result.error_message, sizeof(engine->result.error_message),
+                         "step %d (%s): %s", i + 1, tname, reason);
+            }
+        }
+        vu_json_output(vu_json_event_step_completed(label, ok, ok ? "" : reason));
+
+        /* No call to continue with after a failed make_call. */
+        if (!ok && st->type == VU_STEP_MAKE_CALL) break;
+    }
+
+    engine->result.status = all_passed ? VU_TEST_PASSED : VU_TEST_FAILED;
+    if (!all_passed && !engine->result.error_message[0]) {
+        snprintf(engine->result.error_message, sizeof(engine->result.error_message),
+                 "%d step(s) failed", failed);
     }
 }
 
@@ -216,11 +540,27 @@ vu_error_t vu_test_engine_run(vu_test_engine_t *engine)
         return err;
     }
 
-    /* Set up callbacks */
+    /* Set up callbacks. The step format drives everything off the event bus;
+     * the legacy format uses the simpler buffering callbacks. */
     g_engine = engine;
+    bool step_mode = def->step_count > 0;
     vu_ua_callbacks_t callbacks = {0};
-    callbacks.on_incoming_call = on_incoming_call;
-    callbacks.on_dtmf_digit = on_dtmf_digit;
+    if (step_mode) {
+        engine->bus = vu_event_bus_create();
+        if (!engine->bus) {
+            engine->result.status = VU_TEST_ERROR;
+            snprintf(engine->result.error_message, sizeof(engine->result.error_message),
+                    "Failed to create event bus");
+            goto cleanup;
+        }
+        callbacks.on_incoming_call = eng_on_incoming;
+        callbacks.on_dtmf_digit = eng_on_dtmf;
+        callbacks.on_call_state = eng_on_call_state;
+        callbacks.on_call_media_state = eng_on_media_state;
+    } else {
+        callbacks.on_incoming_call = on_incoming_call;
+        callbacks.on_dtmf_digit = on_dtmf_digit;
+    }
     vu_ua_set_callbacks(&callbacks);
 
     /* Initialize managers */
@@ -284,6 +624,14 @@ vu_error_t vu_test_engine_run(vu_test_engine_t *engine)
     }
 
     VU_LOG_INFO("Test: Both accounts registered");
+
+    /* Step format: run the event-driven step loop and finish. */
+    if (step_mode) {
+        run_steps(engine);
+        goto cleanup;
+    }
+
+    /* --- Legacy format below (caller/receiver/actions/expect) --- */
 
     /* Make the call */
     engine->caller_call = vu_call_make(&engine->call_mgr, engine->caller_account,
@@ -361,28 +709,29 @@ vu_error_t vu_test_engine_run(vu_test_engine_t *engine)
             VU_LOG_INFO("Test: Analyzing recording %s for beeps", recording_path);
 
             vu_analyzer_config_t analyzer_cfg = vu_analyzer_default_config();
-            size_t frame_count = 0;
-            vu_freq_result_t *results = vu_analyzer_analyze_file(recording_path,
-                                                                  &analyzer_cfg, &frame_count);
+            vu_analysis_t analysis;
+            bool ok = vu_analyzer_analyze_file_full(recording_path, &analyzer_cfg, &analysis);
 
-            if (results && frame_count > 0) {
-                /* PJSUA is configured for 16kHz, so recordings are 16kHz */
-                const unsigned sample_rate = 16000;
+            if (ok && analysis.count > 0) {
+                /* Use the recording's actual sample rate, not an assumed one. */
                 vu_beep_config_t beep_cfg = engine->config->beep;
-                vu_beep_detector_t *detector = vu_beep_detector_create(&beep_cfg, sample_rate);
+                vu_beep_detector_t *detector = vu_beep_detector_create(&beep_cfg, analysis.sample_rate);
 
                 if (detector) {
-                    double frame_duration = (double)analyzer_cfg.fft_size / 2 / (double)sample_rate;
+                    double frame_duration = vu_analysis_frame_duration_sec(&analysis);
                     vu_level_result_t level = {0};
 
-                    for (size_t i = 0; i < frame_count; i++) {
+                    for (size_t i = 0; i < analysis.count; i++) {
                         double time = i * frame_duration;
-                        level.rms_db = results[i].magnitude_db;
-                        level.is_silence = !results[i].valid;
+                        level.rms_db = analysis.frames[i].magnitude_db;
+                        level.is_silence = !analysis.frames[i].valid;
 
                         vu_beep_event_t event;
-                        vu_beep_detector_process(detector, &results[i], &level, time, &event);
+                        vu_beep_detector_process(detector, &analysis.frames[i], &level, time, &event);
                     }
+                    /* Emit a beep still active at end-of-recording. */
+                    vu_beep_event_t tail;
+                    vu_beep_detector_flush(detector, analysis.count * frame_duration, &tail);
 
                     const vu_beep_result_t *beep_result = vu_beep_detector_get_result(detector);
                     engine->result.beeps_detected = beep_result->valid_beep_count;
@@ -391,11 +740,12 @@ vu_error_t vu_test_engine_run(vu_test_engine_t *engine)
                         engine->result.beep_frequency = beep_result->beeps[0].frequency_hz;
                     }
 
-                    VU_LOG_INFO("Test: Detected %d beeps", engine->result.beeps_detected);
+                    VU_LOG_INFO("Test: Detected %d beeps (%u Hz recording)",
+                                engine->result.beeps_detected, analysis.sample_rate);
                     vu_beep_detector_destroy(detector);
                 }
 
-                vu_analyzer_free_results(results);
+                vu_analysis_free(&analysis);
             }
         }
     }
@@ -448,9 +798,20 @@ evaluate:
 cleanup:
     g_engine = NULL;
 
-    /* Hangup any active calls */
+    /* Hangup any active calls (also detaches the analysis tap port). */
     vu_call_hangup_all(&engine->call_mgr);
     vu_ua_poll(500);
+
+    /* Tear down step-engine resources: the tap feeds the bus, so stop it
+     * first (this joins its analysis thread), then free the bus. */
+    if (engine->tap) {
+        vu_media_tap_destroy(engine->tap);
+        engine->tap = NULL;
+    }
+    if (engine->bus) {
+        vu_event_bus_destroy(engine->bus);
+        engine->bus = NULL;
+    }
 
     /* Clear managers */
     vu_ua_set_call_manager(NULL);

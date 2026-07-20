@@ -21,6 +21,7 @@ const char *vu_command_name(vu_command_t cmd)
     case VU_CMD_TEST:        return "test";
     case VU_CMD_INTERACTIVE: return "interactive";
     case VU_CMD_ANALYZE:     return "analyze";
+    case VU_CMD_DAEMON:      return "daemon";
     case VU_CMD_HELP:        return "help";
     case VU_CMD_VERSION:     return "version";
     default:                 return "unknown";
@@ -45,6 +46,7 @@ void vu_cli_print_help(const char *program_name)
     printf("  test         Run automated test from JSON file\n");
     printf("  interactive  Interactive REPL for manual testing\n");
     printf("  analyze      Analyze recorded audio files\n");
+    printf("  daemon       Run as a D-Bus control daemon\n");
     printf("  help         Show this help message\n");
     printf("  version      Show version information\n\n");
 
@@ -133,6 +135,16 @@ void vu_cli_print_command_help(vu_command_t cmd)
         printf("  -s, --stats          Show audio statistics\n");
         break;
 
+    case VU_CMD_DAEMON:
+        printf("Usage: voip-utility daemon [OPTIONS]\n\n");
+        printf("Run as a D-Bus control daemon (bus name com.lce.VoipUtility).\n");
+        printf("Exposes call control methods and live event signals; drive it with\n");
+        printf("busctl, dbus-send, or a language binding.\n\n");
+        printf("Options:\n");
+        printf("  -U, --user, --session   Use the session/user bus (default)\n");
+        printf("  -S, --system            Use the system bus\n");
+        break;
+
     default:
         printf("Unknown command. Use 'voip-utility --help' for usage.\n");
     }
@@ -155,6 +167,8 @@ static vu_command_t parse_command(const char *str)
         return VU_CMD_INTERACTIVE;
     if (strcmp(str, "analyze") == 0)
         return VU_CMD_ANALYZE;
+    if (strcmp(str, "daemon") == 0 || strcmp(str, "daemonize") == 0)
+        return VU_CMD_DAEMON;
     if (strcmp(str, "help") == 0)
         return VU_CMD_HELP;
     if (strcmp(str, "version") == 0)
@@ -231,6 +245,7 @@ static struct option test_options[] = {
 /* Interactive command options */
 static struct option interactive_options[] = {
     {"account", required_argument, 0, 'a'},
+    {"system",  no_argument,       0, 'S'},
     {"help",    no_argument,       0, 'h'},
     {0, 0, 0, 0}
 };
@@ -241,6 +256,15 @@ static struct option analyze_options[] = {
     {"dtmf",  no_argument, 0, 'D'},
     {"stats", no_argument, 0, 's'},
     {"help",  no_argument, 0, 'h'},
+    {0, 0, 0, 0}
+};
+
+/* Daemon command options */
+static struct option daemon_options[] = {
+    {"system",  no_argument, 0, 'S'},
+    {"user",    no_argument, 0, 'U'},
+    {"session", no_argument, 0, 'U'},
+    {"help",    no_argument, 0, 'h'},
     {0, 0, 0, 0}
 };
 
@@ -373,9 +397,10 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
         break;
 
     case VU_CMD_INTERACTIVE:
-        while ((opt = getopt_long(cmd_argc, cmd_argv, "a:h", interactive_options, NULL)) != -1) {
+        while ((opt = getopt_long(cmd_argc, cmd_argv, "a:Sh", interactive_options, NULL)) != -1) {
             switch (opt) {
             case 'a': args->cmd.interactive.account_id = optarg; break;
+            case 'S': args->cmd.interactive.system_bus = true; break;
             case 'h': vu_cli_print_command_help(VU_CMD_INTERACTIVE); exit(0);
             }
         }
@@ -393,6 +418,16 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
         /* Get input file as positional argument */
         if (optind < cmd_argc) {
             args->cmd.analyze.input_file = cmd_argv[optind];
+        }
+        break;
+
+    case VU_CMD_DAEMON:
+        while ((opt = getopt_long(cmd_argc, cmd_argv, "SUh", daemon_options, NULL)) != -1) {
+            switch (opt) {
+            case 'S': args->cmd.daemon.system_bus = true; break;
+            case 'U': args->cmd.daemon.system_bus = false; break;
+            case 'h': vu_cli_print_command_help(VU_CMD_DAEMON); exit(0);
+            }
         }
         break;
 

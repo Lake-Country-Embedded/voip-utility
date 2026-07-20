@@ -8,6 +8,7 @@
 
 #include "util/error.h"
 #include "core/call.h"
+#include "core/media_tap.h"
 #include <pjsua-lib/pjsua.h>
 
 /*
@@ -20,6 +21,20 @@ vu_error_t vu_media_connect_analysis(vu_call_t *call);
  * Disconnect audio analysis from call
  */
 void vu_media_disconnect_analysis(vu_call_t *call);
+
+/*
+ * Attach a live analysis tap to a call: adds a receive-only pjmedia port to the
+ * conference bridge and connects the call's audio to it, so remote audio is
+ * analyzed in real time (feeding BEEP/MEDIA_LEVEL events onto the tap's bus).
+ * The call must have active media. Ownership of `tap` stays with the caller;
+ * vu_media_stop_tap() only detaches the port. One tap per call.
+ */
+vu_error_t vu_media_start_tap(vu_call_t *call, vu_media_tap_t *tap);
+
+/*
+ * Detach and destroy the call's analysis port (does not destroy the tap).
+ */
+void vu_media_stop_tap(vu_call_t *call);
 
 /*
  * Start recording call audio to WAV file

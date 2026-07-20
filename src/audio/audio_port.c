@@ -1,19 +1,16 @@
 /*
  * voip-utility - SIP VoIP Testing Utility
- * Custom PJMEDIA audio port (stub implementation)
+ * Custom PJMEDIA audio port -> media tap glue.
  */
 
 #include "audio/audio_port.h"
 #include "util/log.h"
-#include <stdlib.h>
 #include <string.h>
 
 struct vu_audio_port {
     pjmedia_port base;
     pj_pool_t *pool;
-    vu_analyzer_t *analyzer;
-    vu_beep_detector_t *beep_detector;
-    vu_recorder_t *recorder;
+    vu_media_tap_t *tap;
     uint32_t sample_rate;
 };
 
@@ -21,7 +18,8 @@ static pj_status_t audio_port_put_frame(pjmedia_port *this_port, pjmedia_frame *
 static pj_status_t audio_port_get_frame(pjmedia_port *this_port, pjmedia_frame *frame);
 static pj_status_t audio_port_on_destroy(pjmedia_port *this_port);
 
-vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate)
+vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate,
+                                      vu_media_tap_t *tap)
 {
     if (!pool) return NULL;
 
@@ -29,16 +27,16 @@ vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate)
     if (!port) return NULL;
 
     port->pool = pool;
+    port->tap = tap;
     port->sample_rate = sample_rate;
 
-    /* Initialize PJMEDIA port */
     pj_str_t name = pj_str("vu_audio_port");
     pj_status_t status = pjmedia_port_info_init(&port->base.info, &name,
-                                                 0x12345678,  /* Signature */
+                                                 0x56555450,  /* 'VUTP' signature */
                                                  sample_rate,
-                                                 1,  /* Channels */
-                                                 16, /* Bits */
-                                                 sample_rate * 20 / 1000); /* 20ms frame */
+                                                 1,   /* mono */
+                                                 16,  /* bits */
+                                                 sample_rate * 20 / 1000); /* 20ms */
     if (status != PJ_SUCCESS) {
         return NULL;
     }
@@ -47,14 +45,13 @@ vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate)
     port->base.get_frame = audio_port_get_frame;
     port->base.on_destroy = audio_port_on_destroy;
 
-    VU_LOG_DEBUG("Created audio port: sample_rate=%u", sample_rate);
+    VU_LOG_DEBUG("Created audio tap port: sample_rate=%u", sample_rate);
     return port;
 }
 
 void vu_audio_port_destroy(vu_audio_port_t *port)
 {
-    if (!port) return;
-    /* Port memory is from pool, will be freed with pool */
+    (void)port;   /* port memory belongs to the pool */
 }
 
 pjmedia_port *vu_audio_port_get_pjmedia_port(vu_audio_port_t *port)
@@ -62,56 +59,27 @@ pjmedia_port *vu_audio_port_get_pjmedia_port(vu_audio_port_t *port)
     return port ? &port->base : NULL;
 }
 
-void vu_audio_port_set_analyzer(vu_audio_port_t *port, vu_analyzer_t *analyzer)
-{
-    if (port) port->analyzer = analyzer;
-}
-
-void vu_audio_port_set_beep_detector(vu_audio_port_t *port, vu_beep_detector_t *detector)
-{
-    if (port) port->beep_detector = detector;
-}
-
-void vu_audio_port_set_recorder(vu_audio_port_t *port, vu_recorder_t *recorder)
-{
-    if (port) port->recorder = recorder;
-}
-
+/* Remote audio arrives here on the conference-bridge clock thread. Hand it to
+ * the tap, which copies and returns immediately (no FFT on this thread). */
 static pj_status_t audio_port_put_frame(pjmedia_port *this_port, pjmedia_frame *frame)
 {
     vu_audio_port_t *port = (vu_audio_port_t *)this_port;
 
-    if (frame->type != PJMEDIA_FRAME_TYPE_AUDIO) {
+    if (frame->type != PJMEDIA_FRAME_TYPE_AUDIO || !frame->buf) {
         return PJ_SUCCESS;
     }
 
-    int16_t *samples = (int16_t *)frame->buf;
-    size_t sample_count = frame->size / sizeof(int16_t);
-
-    /* Feed to analyzer */
-    if (port->analyzer) {
-        vu_audio_analysis_t analysis;
-        vu_analyzer_process(port->analyzer, samples, sample_count, &analysis);
-
-        /* Feed to beep detector */
-        if (port->beep_detector) {
-            vu_beep_event_t beep;
-            vu_beep_detector_process(port->beep_detector, &analysis, &beep);
-        }
+    if (port->tap) {
+        vu_media_tap_feed(port->tap, (const int16_t *)frame->buf,
+                          frame->size / sizeof(int16_t), 0);
     }
-
-    /* Record if enabled */
-    if (port->recorder) {
-        vu_recorder_write(port->recorder, samples, sample_count);
-    }
-
     return PJ_SUCCESS;
 }
 
+/* Receive-only: emit no audio back into the bridge. */
 static pj_status_t audio_port_get_frame(pjmedia_port *this_port, pjmedia_frame *frame)
 {
     (void)this_port;
-    /* Output silence - we're receive-only */
     frame->type = PJMEDIA_FRAME_TYPE_NONE;
     return PJ_SUCCESS;
 }

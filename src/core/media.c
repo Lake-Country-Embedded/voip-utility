@@ -4,6 +4,7 @@
  */
 
 #include "core/media.h"
+#include "audio/audio_port.h"
 #include "util/log.h"
 #include "util/error.h"
 #include <string.h>
@@ -20,6 +21,111 @@ typedef struct {
     pjsua_recorder_id id;
     pjsua_conf_port_id port;
 } recorder_info_t;
+
+/* Live analysis tap wiring stored in call->analysis_port */
+typedef struct {
+    pj_pool_t *pool;
+    vu_audio_port_t *port;
+    pjsua_conf_port_id slot;
+    pjsua_conf_port_id src_slot;   /* the call's conf slot we connected from */
+} tap_info_t;
+
+/* PJSUA is configured for a 16 kHz clock (see sip_ua.c media config). */
+#define VU_TAP_SAMPLE_RATE 16000
+
+vu_error_t vu_media_start_tap(vu_call_t *call, vu_media_tap_t *tap)
+{
+    if (!call || !tap) {
+        VU_SET_ERROR(VU_ERR_INVALID_ARG, "call/tap is NULL");
+        return VU_ERR_INVALID_ARG;
+    }
+    if (call->analysis_port) {
+        VU_LOG_WARN("Analysis tap already attached to call %d", call->pjsua_id);
+        return VU_OK;
+    }
+    if (call->pjsua_id == PJSUA_INVALID_ID) {
+        VU_SET_ERROR(VU_ERR_CALL_NOT_ACTIVE, "Call not active");
+        return VU_ERR_CALL_NOT_ACTIVE;
+    }
+
+    pjsua_call_info ci;
+    if (pjsua_call_get_info(call->pjsua_id, &ci) != PJ_SUCCESS ||
+        ci.conf_slot == PJSUA_INVALID_ID) {
+        VU_SET_ERROR(VU_ERR_CALL_NOT_ACTIVE, "Call has no active media");
+        return VU_ERR_CALL_NOT_ACTIVE;
+    }
+
+    pj_pool_t *pool = pjsua_pool_create("vu_tap", 1024, 1024);
+    if (!pool) {
+        VU_SET_ERROR(VU_ERR_NO_MEMORY, "Failed to create tap pool");
+        return VU_ERR_NO_MEMORY;
+    }
+
+    vu_audio_port_t *ap = vu_audio_port_create(pool, VU_TAP_SAMPLE_RATE, tap);
+    if (!ap) {
+        pj_pool_release(pool);
+        VU_SET_ERROR(VU_ERR_MEDIA_CONNECT, "Failed to create audio tap port");
+        return VU_ERR_MEDIA_CONNECT;
+    }
+
+    pjsua_conf_port_id slot = PJSUA_INVALID_ID;
+    pj_status_t status = pjsua_conf_add_port(pool, vu_audio_port_get_pjmedia_port(ap), &slot);
+    if (status != PJ_SUCCESS) {
+        vu_audio_port_destroy(ap);
+        pj_pool_release(pool);
+        VU_SET_PJSIP_ERROR(VU_ERR_MEDIA_CONNECT, status, "Failed to add tap port to bridge");
+        return VU_ERR_MEDIA_CONNECT;
+    }
+
+    /* Route the remote audio (call's conf slot) into the tap. */
+    status = pjsua_conf_connect(ci.conf_slot, slot);
+    if (status != PJ_SUCCESS) {
+        pjsua_conf_remove_port(slot);
+        vu_audio_port_destroy(ap);
+        pj_pool_release(pool);
+        VU_SET_PJSIP_ERROR(VU_ERR_MEDIA_CONNECT, status, "Failed to connect tap port");
+        return VU_ERR_MEDIA_CONNECT;
+    }
+
+    tap_info_t *info = malloc(sizeof(*info));
+    if (!info) {
+        pjsua_conf_disconnect(ci.conf_slot, slot);
+        pjsua_conf_remove_port(slot);
+        vu_audio_port_destroy(ap);
+        pj_pool_release(pool);
+        VU_SET_ERROR(VU_ERR_NO_MEMORY, "Failed to allocate tap info");
+        return VU_ERR_NO_MEMORY;
+    }
+    info->pool = pool;
+    info->port = ap;
+    info->slot = slot;
+    info->src_slot = ci.conf_slot;
+    call->analysis_port = info;
+
+    VU_LOG_INFO("Attached analysis tap to call %d (conf %d -> tap %d)",
+                call->pjsua_id, ci.conf_slot, slot);
+    return VU_OK;
+}
+
+void vu_media_stop_tap(vu_call_t *call)
+{
+    if (!call || !call->analysis_port) return;
+
+    tap_info_t *info = (tap_info_t *)call->analysis_port;
+    call->analysis_port = NULL;
+
+    /* Disconnect only if the source conf slot is still valid (the call may
+     * already be tearing down). Removing our own port is always safe. */
+    if (call->pjsua_id != PJSUA_INVALID_ID) {
+        pjsua_conf_disconnect(info->src_slot, info->slot);
+    }
+    pjsua_conf_remove_port(info->slot);
+    vu_audio_port_destroy(info->port);
+    pj_pool_release(info->pool);
+    free(info);
+
+    VU_LOG_DEBUG("Detached analysis tap from call %d", call->pjsua_id);
+}
 
 vu_error_t vu_media_connect_analysis(vu_call_t *call)
 {

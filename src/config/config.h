@@ -56,6 +56,10 @@ typedef struct vu_account_config {
     uint32_t reg_timeout_sec;                /* Registration expiry (default 3600) */
     uint32_t reg_retry_interval_sec;         /* Retry on failure (default 30) */
     bool enabled;                            /* Whether to register on startup */
+    bool no_register;                        /* Local/peer-to-peer account: add to
+                                                the endpoint without registering to
+                                                a registrar (JSON "register": false).
+                                                Used for direct P2P calls. */
 } vu_account_config_t;
 
 /* Beep detection configuration */

@@ -18,8 +18,62 @@ struct vu_beep_detector {
     double beep_start_time;
     double beep_sum_freq;
     double beep_sum_level;
+    double beep_peak_level;
     int beep_sample_count;
 };
+
+/*
+ * Finalize an in-progress beep that ends at end_time_sec.
+ * Emits an event (and invokes the callback / fills out_event) if the beep's
+ * duration is within [min_duration_sec, max_duration_sec]. Clears in_beep.
+ * Returns true if an event was produced.
+ */
+static bool finalize_beep(vu_beep_detector_t *detector, double end_time_sec,
+                          vu_beep_event_t *out_event)
+{
+    if (!detector->in_beep) return false;
+    detector->in_beep = false;
+
+    double duration = end_time_sec - detector->beep_start_time;
+    if (duration < detector->config.min_duration_sec ||
+        duration > detector->config.max_duration_sec) {
+        return false;
+    }
+
+    vu_beep_event_t event = {
+        .start_time_sec = detector->beep_start_time,
+        .end_time_sec = end_time_sec,
+        .duration_sec = duration,
+        .frequency_hz = detector->beep_sum_freq / detector->beep_sample_count,
+        .avg_level_db = detector->beep_sum_level / detector->beep_sample_count,
+        .peak_level_db = detector->beep_peak_level,
+        .beep_index = detector->result.beep_count
+    };
+
+    /* Grow storage if needed */
+    if (detector->result.beep_count >= detector->result.beep_capacity) {
+        int new_cap = detector->result.beep_capacity == 0 ? 16 : detector->result.beep_capacity * 2;
+        vu_beep_event_t *new_beeps = realloc(detector->result.beeps, new_cap * sizeof(vu_beep_event_t));
+        if (!new_beeps) return false;  /* keep old buffer; drop this beep */
+        detector->result.beeps = new_beeps;
+        detector->result.beep_capacity = new_cap;
+    }
+
+    detector->result.beeps[detector->result.beep_count++] = event;
+    detector->result.total_beep_duration_sec += duration;
+    detector->result.valid_beep_count++;
+    if (detector->result.valid_beep_count == 1) {
+        detector->result.first_beep_time_sec = event.start_time_sec;
+    }
+
+    if (detector->callback) {
+        detector->callback(detector->user_data, &event);
+    }
+    if (out_event) {
+        *out_event = event;
+    }
+    return true;
+}
 
 vu_beep_detector_t *vu_beep_detector_create(const vu_beep_config_t *config,
                                              uint32_t sample_rate)
@@ -79,64 +133,30 @@ bool vu_beep_detector_process(vu_beep_detector_t *detector,
         detector->beep_start_time = current_time_sec;
         detector->beep_sum_freq = freq_result->frequency;
         detector->beep_sum_level = freq_result->magnitude_db;
+        detector->beep_peak_level = freq_result->magnitude_db;
         detector->beep_sample_count = 1;
     } else if (is_tone && detector->in_beep) {
         /* Continuing beep */
         detector->beep_sum_freq += freq_result->frequency;
         detector->beep_sum_level += freq_result->magnitude_db;
+        if (freq_result->magnitude_db > detector->beep_peak_level) {
+            detector->beep_peak_level = freq_result->magnitude_db;
+        }
         detector->beep_sample_count++;
     } else if (!is_tone && detector->in_beep) {
         /* End of beep */
-        detector->in_beep = false;
-        double duration = current_time_sec - detector->beep_start_time;
-
-        /* Check duration requirements */
-        if (duration >= detector->config.min_duration_sec &&
-            duration <= detector->config.max_duration_sec) {
-
-            vu_beep_event_t event = {
-                .start_time_sec = detector->beep_start_time,
-                .end_time_sec = current_time_sec,
-                .duration_sec = duration,
-                .frequency_hz = detector->beep_sum_freq / detector->beep_sample_count,
-                .avg_level_db = detector->beep_sum_level / detector->beep_sample_count,
-                .peak_level_db = detector->beep_sum_level / detector->beep_sample_count,
-                .beep_index = detector->result.beep_count
-            };
-
-            /* Store result */
-            if (detector->result.beep_count >= detector->result.beep_capacity) {
-                int new_cap = detector->result.beep_capacity == 0 ? 16 : detector->result.beep_capacity * 2;
-                vu_beep_event_t *new_beeps = realloc(detector->result.beeps, new_cap * sizeof(vu_beep_event_t));
-                if (new_beeps) {
-                    detector->result.beeps = new_beeps;
-                    detector->result.beep_capacity = new_cap;
-                }
-            }
-
-            if (detector->result.beep_count < detector->result.beep_capacity) {
-                detector->result.beeps[detector->result.beep_count++] = event;
-                detector->result.total_beep_duration_sec += duration;
-                detector->result.valid_beep_count++;
-
-                if (detector->result.first_beep_time_sec == 0) {
-                    detector->result.first_beep_time_sec = event.start_time_sec;
-                }
-
-                if (detector->callback) {
-                    detector->callback(detector->user_data, &event);
-                }
-
-                if (out_event) {
-                    *out_event = event;
-                }
-
-                return true;
-            }
-        }
+        return finalize_beep(detector, current_time_sec, out_event);
     }
 
     return false;
+}
+
+bool vu_beep_detector_flush(vu_beep_detector_t *detector,
+                            double current_time_sec,
+                            vu_beep_event_t *out_event)
+{
+    if (!detector) return false;
+    return finalize_beep(detector, current_time_sec, out_event);
 }
 
 const vu_beep_result_t *vu_beep_detector_get_result(const vu_beep_detector_t *detector)

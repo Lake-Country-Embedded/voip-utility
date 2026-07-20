@@ -115,12 +115,14 @@ bool vu_analyzer_detect_frequency(vu_analyzer_t *analyzer,
     /* Execute FFT */
     fftwf_execute(analyzer->plan);
 
-    /* Find peak magnitude and frequency */
+    /* Find peak magnitude and frequency. Scan bins 1..fft_size/2: skip DC
+     * (bin 0) but include the Nyquist bin (fft_size/2), which the r2c output
+     * provides (fft_size/2 + 1 bins) and which was previously excluded. */
     float max_magnitude = 0.0f;
     int max_bin = 0;
     int num_bins = fft_size / 2;
 
-    for (int i = 1; i < num_bins; i++) {
+    for (int i = 1; i <= num_bins; i++) {
         float real = analyzer->output[i][0];
         float imag = analyzer->output[i][1];
         float magnitude = sqrtf(real * real + imag * imag);
@@ -197,30 +199,23 @@ typedef struct {
     uint16_t bits_per_sample;
 } wav_fmt_t;
 
-vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
-                                            const vu_analyzer_config_t *config,
-                                            size_t *count)
+bool vu_analyzer_analyze_file_full(const char *path,
+                                    const vu_analyzer_config_t *config,
+                                    vu_analysis_t *out)
 {
-    if (!path || !count) return NULL;
-
-    *count = 0;
+    if (!path || !out) return false;
+    memset(out, 0, sizeof(*out));
 
     FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
+    if (!f) return false;
 
-    /* Read RIFF header */
+    /* Read + validate RIFF/WAVE header */
     wav_chunk_t riff;
     char wave[4];
-    if (fread(&riff, sizeof(riff), 1, f) != 1 ||
-        fread(wave, 4, 1, f) != 1) {
+    if (fread(&riff, sizeof(riff), 1, f) != 1 || fread(wave, 4, 1, f) != 1 ||
+        memcmp(riff.id, "RIFF", 4) != 0 || memcmp(wave, "WAVE", 4) != 0) {
         fclose(f);
-        return NULL;
-    }
-
-    /* Validate RIFF/WAVE */
-    if (memcmp(riff.id, "RIFF", 4) != 0 || memcmp(wave, "WAVE", 4) != 0) {
-        fclose(f);
-        return NULL;
+        return false;
     }
 
     /* Scan for fmt and data chunks */
@@ -235,7 +230,6 @@ vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
 
         if (memcmp(chunk.id, "fmt ", 4) == 0) {
             if (fread(&fmt, sizeof(fmt), 1, f) != 1) break;
-            /* Skip any extra fmt bytes */
             if (chunk.size > sizeof(fmt)) {
                 fseek(f, chunk.size - sizeof(fmt), SEEK_CUR);
             }
@@ -245,57 +239,59 @@ vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
             data_offset = ftell(f);
             found_data = true;
         } else {
-            /* Skip unknown chunk */
-            fseek(f, chunk.size, SEEK_CUR);
+            /* Skip unknown chunk, honoring RIFF word alignment (chunks are
+             * padded to an even byte count). */
+            long skip = (long)chunk.size + (chunk.size & 1);
+            fseek(f, skip, SEEK_CUR);
         }
     }
 
-    if (!found_fmt || !found_data || fmt.bits_per_sample == 0) {
+    if (!found_fmt || !found_data) {
         fclose(f);
-        return NULL;
+        return false;
     }
 
-    /* Create analyzer with file's sample rate or config */
+    /* Only uncompressed 16-bit mono PCM is supported. Fail cleanly for
+     * anything else rather than mis-reading it as 16-bit mono. */
+    if (fmt.audio_format != 1 || fmt.bits_per_sample != 16 || fmt.num_channels != 1) {
+        fclose(f);
+        return false;
+    }
+
+    /* Analyze at the file's actual sample rate. */
     vu_analyzer_config_t file_config = config ? *config : vu_analyzer_default_config();
-    file_config.sample_rate = fmt.sample_rate;
+    file_config.sample_rate = (int)fmt.sample_rate;
 
     vu_analyzer_t *analyzer = vu_analyzer_create(&file_config);
     if (!analyzer) {
         fclose(f);
-        return NULL;
+        return false;
     }
 
-    /* Calculate number of frames */
     int frame_size = file_config.fft_size;
     int hop_size = frame_size / 2;  /* 50% overlap */
-    int num_samples = data_size / (fmt.bits_per_sample / 8) / fmt.num_channels;
+    int num_samples = (int)(data_size / sizeof(int16_t));
     int num_frames = (num_samples - frame_size) / hop_size + 1;
 
     if (num_frames <= 0) {
         vu_analyzer_destroy(analyzer);
         fclose(f);
-        return NULL;
+        return false;
     }
 
     vu_freq_result_t *results = calloc(num_frames, sizeof(vu_freq_result_t));
-    if (!results) {
-        vu_analyzer_destroy(analyzer);
-        fclose(f);
-        return NULL;
-    }
-
-    /* Read and analyze each frame */
-    int16_t *samples = malloc(frame_size * sizeof(int16_t));
-    if (!samples) {
+    int16_t *samples = results ? malloc(frame_size * sizeof(int16_t)) : NULL;
+    if (!results || !samples) {
         free(results);
+        free(samples);
         vu_analyzer_destroy(analyzer);
         fclose(f);
-        return NULL;
+        return false;
     }
 
     int result_count = 0;
-    for (int frame = 0; frame < num_frames && result_count < num_frames; frame++) {
-        long file_offset = data_offset + frame * hop_size * sizeof(int16_t);
+    for (int frame = 0; frame < num_frames; frame++) {
+        long file_offset = data_offset + (long)frame * hop_size * (long)sizeof(int16_t);
         fseek(f, file_offset, SEEK_SET);
 
         size_t samples_read = fread(samples, sizeof(int16_t), frame_size, f);
@@ -310,8 +306,40 @@ vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
     vu_analyzer_destroy(analyzer);
     fclose(f);
 
-    *count = result_count;
-    return results;
+    out->frames = results;
+    out->count = (size_t)result_count;
+    out->sample_rate = fmt.sample_rate;
+    out->fft_size = frame_size;
+    out->hop_size = hop_size;
+    return true;
+}
+
+double vu_analysis_frame_duration_sec(const vu_analysis_t *analysis)
+{
+    if (!analysis || analysis->sample_rate == 0) return 0.0;
+    return (double)analysis->hop_size / (double)analysis->sample_rate;
+}
+
+void vu_analysis_free(vu_analysis_t *analysis)
+{
+    if (!analysis) return;
+    free(analysis->frames);
+    analysis->frames = NULL;
+    analysis->count = 0;
+}
+
+vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
+                                            const vu_analyzer_config_t *config,
+                                            size_t *count)
+{
+    if (!count) return NULL;
+    *count = 0;
+
+    vu_analysis_t analysis;
+    if (!vu_analyzer_analyze_file_full(path, config, &analysis)) return NULL;
+
+    *count = analysis.count;
+    return analysis.frames;  /* ownership transferred to caller */
 }
 
 void vu_analyzer_free_results(vu_freq_result_t *results)

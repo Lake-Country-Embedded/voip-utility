@@ -137,6 +137,9 @@ m_dep = cc.find_library('m', required : true)
 # pthreads
 threads_dep = dependency('threads')
 
+# libsystemd (sd-bus + sd-event) for the D-Bus control daemon
+systemd_dep = dependency('libsystemd', required : true)
+
 # C++ standard library (required by pjsua2)
 stdc_lib = cc.find_library('stdc++', required : false)
 
@@ -158,11 +161,14 @@ src_core = files(
   'src/core/call.c',
   'src/core/media.c',
   'src/core/dtmf.c',
+  'src/core/event_bus.c',
+  'src/core/media_tap.c',
 )
 
 src_audio = files(
   'src/audio/analyzer.c',
   'src/audio/beep_detector.c',
+  'src/audio/audio_port.c',
 )
 
 src_test_engine = files(
@@ -181,6 +187,11 @@ src_cli = files(
   'src/cli/cmd_test.c',
   'src/cli/cmd_interactive.c',
   'src/cli/cmd_analyze.c',
+  'src/cli/cmd_daemon.c',
+)
+
+src_daemon = files(
+  'src/daemon/dbus_service.c',
 )
 
 all_sources = [
@@ -190,6 +201,7 @@ all_sources = [
   src_audio,
   src_test_engine,
   src_cli,
+  src_daemon,
   'src/main.c',
 ]
 
@@ -206,6 +218,7 @@ all_deps = [
   fftw_dep,
   m_dep,
   threads_dep,
+  systemd_dep,
 ]
 if opus_dep.found()
   all_deps += opus_dep

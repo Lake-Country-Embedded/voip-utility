@@ -32,6 +32,19 @@ typedef struct vu_level_result {
     bool is_silence;          /* True if below threshold */
 } vu_level_result_t;
 
+/*
+ * Result of analyzing a whole WAV file.
+ * Carries the file's actual sample rate and framing so callers can compute
+ * per-frame timing correctly instead of assuming a fixed rate.
+ */
+typedef struct vu_analysis {
+    vu_freq_result_t *frames;  /* per-frame frequency results (owned) */
+    size_t count;              /* number of valid frames */
+    unsigned sample_rate;      /* actual sample rate read from the file */
+    int fft_size;              /* FFT window used */
+    int hop_size;              /* frame hop (fft_size/2, 50% overlap) */
+} vu_analysis_t;
+
 /* Opaque analyzer context */
 typedef struct vu_analyzer vu_analyzer_t;
 
@@ -76,9 +89,28 @@ bool vu_analyzer_freq_matches(const vu_analyzer_t *analyzer,
                                float detected, float target);
 
 /*
- * Analyze WAV file for frequencies
- * Returns detected frequencies at each frame interval.
- * Caller must free the returned array.
+ * Analyze a WAV file, reporting the file's actual sample rate and framing.
+ * Only uncompressed 16-bit mono PCM is supported; other formats fail cleanly
+ * (return false) rather than being mis-read. Fills *out on success.
+ * Caller frees with vu_analysis_free().
+ */
+bool vu_analyzer_analyze_file_full(const char *path,
+                                    const vu_analyzer_config_t *config,
+                                    vu_analysis_t *out);
+
+/*
+ * Seconds of audio advanced per frame = hop_size / sample_rate.
+ * Use this instead of a hardcoded rate to time detected events.
+ */
+double vu_analysis_frame_duration_sec(const vu_analysis_t *analysis);
+
+/* Free the frames array held by an analysis result. */
+void vu_analysis_free(vu_analysis_t *analysis);
+
+/*
+ * Analyze WAV file for frequencies (legacy convenience wrapper).
+ * Returns detected frequencies at each frame interval; caller frees with
+ * vu_analyzer_free_results(). Prefer vu_analyzer_analyze_file_full().
  */
 vu_freq_result_t *vu_analyzer_analyze_file(const char *path,
                                             const vu_analyzer_config_t *config,

@@ -174,6 +174,8 @@ static vu_error_t parse_account(const cJSON *json, vu_account_config_t *account)
     account->reg_timeout_sec = (uint32_t)json_get_number(json, "reg_timeout_sec", 3600);
     account->reg_retry_interval_sec = (uint32_t)json_get_number(json, "reg_retry_interval_sec", 30);
     account->enabled = json_get_bool(json, "enabled", true);
+    /* "register": false marks a local/P2P account (added without a registrar). */
+    account->no_register = !json_get_bool(json, "register", true);
 
     return VU_OK;
 }

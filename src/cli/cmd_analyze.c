@@ -30,15 +30,19 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
         analyzer_config.freq_tolerance_hz = config->beep.freq_tolerance_hz;
     }
 
-    size_t result_count = 0;
-    vu_freq_result_t *results = vu_analyzer_analyze_file(opts->input_file, &analyzer_config, &result_count);
-
-    if (!results) {
-        VU_LOG_ERROR("Failed to analyze file: %s", opts->input_file);
+    vu_analysis_t analysis;
+    if (!vu_analyzer_analyze_file_full(opts->input_file, &analyzer_config, &analysis)) {
+        VU_LOG_ERROR("Failed to analyze file (unsupported format or read error): %s",
+                     opts->input_file);
         return 1;
     }
 
-    VU_LOG_INFO("Analyzed %zu frames", result_count);
+    vu_freq_result_t *results = analysis.frames;
+    size_t result_count = analysis.count;
+    double frame_duration = vu_analysis_frame_duration_sec(&analysis);
+
+    VU_LOG_INFO("Analyzed %zu frames (%u Hz, fft=%d)",
+                result_count, analysis.sample_rate, analysis.fft_size);
 
     /* Show frequency statistics */
     if (opts->show_stats || (!opts->show_beeps && !opts->show_dtmf)) {
@@ -88,10 +92,9 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
             .gap_duration_sec = 0.1
         };
 
-        /* Use sample rate from file (assume 8000 if not available) */
-        vu_beep_detector_t *detector = vu_beep_detector_create(&beep_config, 8000);
+        /* Drive the detector at the file's actual sample rate. */
+        vu_beep_detector_t *detector = vu_beep_detector_create(&beep_config, analysis.sample_rate);
         if (detector) {
-            double frame_duration = (double)analyzer_config.fft_size / 2 / 8000.0;  /* 50% overlap */
             vu_level_result_t level = {0};
 
             for (size_t i = 0; i < result_count; i++) {
@@ -111,6 +114,14 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
                 }
             }
 
+            /* Emit a beep that was still active at the end of the file. */
+            vu_beep_event_t tail;
+            if (vu_beep_detector_flush(detector, result_count * frame_duration, &tail)) {
+                VU_LOG_INFO("  Beep #%d: %.3fs - %.3fs (%.0fms) @ %.0fHz, %.1fdB",
+                            tail.beep_index + 1, tail.start_time_sec, tail.end_time_sec,
+                            tail.duration_sec * 1000, tail.frequency_hz, tail.avg_level_db);
+            }
+
             const vu_beep_result_t *result = vu_beep_detector_get_result(detector);
             VU_LOG_INFO("Detected beeps: %d", result->valid_beep_count);
 
@@ -122,6 +133,6 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
         VU_LOG_INFO("DTMF detection: (not yet implemented)");
     }
 
-    vu_analyzer_free_results(results);
+    vu_analysis_free(&analysis);
     return 0;
 }

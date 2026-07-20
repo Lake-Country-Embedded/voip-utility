@@ -1,32 +1,31 @@
 /*
  * voip-utility - SIP VoIP Testing Utility
- * Custom PJMEDIA audio port for analysis
+ * Custom PJMEDIA audio port that forwards captured PCM to a media tap.
+ *
+ * This is the thin PJSIP glue for live analysis: a receive-only pjmedia_port
+ * whose put_frame() hands each captured frame to a vu_media_tap_t (which does
+ * the FFT/beep work off-thread). All analysis logic lives in media_tap.c.
  */
 
 #ifndef VU_AUDIO_PORT_H
 #define VU_AUDIO_PORT_H
 
-#include "audio/analyzer.h"
-#include "audio/beep_detector.h"
-#include "audio/recorder.h"
+#include "core/media_tap.h"
 #include "util/error.h"
 #include <pjmedia.h>
 
 typedef struct vu_audio_port vu_audio_port_t;
 
-vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate);
+/*
+ * Create a receive-only pjmedia port at sample_rate that feeds captured audio
+ * to `tap`. Allocated from `pool`; freed with the pool. Returns NULL on failure.
+ */
+vu_audio_port_t *vu_audio_port_create(pj_pool_t *pool, uint32_t sample_rate,
+                                      vu_media_tap_t *tap);
+
 void vu_audio_port_destroy(vu_audio_port_t *port);
 
-/* Get PJMEDIA port for connecting to conference bridge */
+/* Underlying pjmedia port for connecting to the conference bridge. */
 pjmedia_port *vu_audio_port_get_pjmedia_port(vu_audio_port_t *port);
-
-/* Set analyzer for audio processing */
-void vu_audio_port_set_analyzer(vu_audio_port_t *port, vu_analyzer_t *analyzer);
-
-/* Set beep detector */
-void vu_audio_port_set_beep_detector(vu_audio_port_t *port, vu_beep_detector_t *detector);
-
-/* Set recorder for saving audio */
-void vu_audio_port_set_recorder(vu_audio_port_t *port, vu_recorder_t *recorder);
 
 #endif /* VU_AUDIO_PORT_H */

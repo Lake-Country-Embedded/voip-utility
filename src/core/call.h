@@ -66,6 +66,7 @@ typedef struct vu_call {
     void *analysis_port;             /* Custom audio analysis port */
     void *recorder;                  /* WAV recorder */
     void *player;                    /* Audio player */
+    char codec[32];                  /* Negotiated audio codec, e.g. "PCMU/8000" */
 
     /* DTMF reception buffer */
     char dtmf_buffer[VU_MAX_DTMF_DIGITS + 1];

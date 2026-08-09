@@ -1,3 +1,4 @@
 [submodule "subprojects/pjproject"]
 	path = subprojects/pjproject
-	url = https://github.com/pjsip/pjproject.git
+	url = https://github.com/Donnyp751/pjproject.git
+	branch = mtu-clamp-fix-2.17

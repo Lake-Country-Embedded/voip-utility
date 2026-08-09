@@ -69,6 +69,44 @@ void test_find_account_on_defaults_is_null(void)
     TEST_ASSERT_NULL(vu_config_find_account(&c, "nope"));
 }
 
+void test_load_from_string_parses_accounts(void)
+{
+    const char *json =
+        "{\"accounts\":[{\"id\":\"alice\",\"username\":\"1001\","
+        "\"password\":\"secret\",\"server\":\"pbx.example.com\","
+        "\"port\":5062,\"transport\":\"tls\",\"srtp\":\"mandatory\"}],"
+        "\"log_level\":\"debug\"}";
+
+    vu_config_t c;
+    TEST_ASSERT_EQUAL_INT(VU_OK, vu_config_load_from_string(&c, json));
+    TEST_ASSERT_EQUAL_INT(1, c.account_count);
+
+    const vu_account_config_t *a = vu_config_find_account(&c, "alice");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_STRING("1001", a->username);
+    TEST_ASSERT_EQUAL_STRING("secret", a->password);
+    TEST_ASSERT_EQUAL_STRING("pbx.example.com", a->server);
+    TEST_ASSERT_EQUAL_UINT16(5062, a->port);
+    TEST_ASSERT_EQUAL_INT(VU_TRANSPORT_TLS, a->transport);
+    TEST_ASSERT_EQUAL_INT(VU_SRTP_MANDATORY, a->srtp);
+    /* Fields not in the document keep their defaults. */
+    TEST_ASSERT_EQUAL_STRING("debug", c.log_level);
+    TEST_ASSERT_EQUAL_UINT32(16000, c.audio.sample_rate);
+}
+
+void test_load_from_string_rejects_bad_json(void)
+{
+    vu_config_t c;
+    TEST_ASSERT_EQUAL_INT(VU_ERR_CONFIG_PARSE, vu_config_load_from_string(&c, "{not json"));
+}
+
+void test_load_from_string_null_args(void)
+{
+    vu_config_t c;
+    TEST_ASSERT_EQUAL_INT(VU_ERR_INVALID_ARG, vu_config_load_from_string(&c, NULL));
+    TEST_ASSERT_EQUAL_INT(VU_ERR_INVALID_ARG, vu_config_load_from_string(NULL, "{}"));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -78,5 +116,8 @@ int main(void)
     RUN_TEST(test_transport_name_roundtrip);
     RUN_TEST(test_srtp_from_string);
     RUN_TEST(test_find_account_on_defaults_is_null);
+    RUN_TEST(test_load_from_string_parses_accounts);
+    RUN_TEST(test_load_from_string_rejects_bad_json);
+    RUN_TEST(test_load_from_string_null_args);
     return UNITY_END();
 }

@@ -12,6 +12,19 @@
 /* External running flag */
 extern int vu_is_running(void);
 
+/* Emit a structured registration_result for scripting (`-j`). */
+static void emit_registration_result(const vu_account_t *acc, bool success)
+{
+    bool registered = acc->state == VU_ACCOUNT_STATE_REGISTERED;
+    cJSON *s = vu_json_event_create("registration_result");
+    if (!s) return;
+    cJSON_AddStringToObject(s, "account", acc->config.id);
+    cJSON_AddBoolToObject(s, "success", success);
+    cJSON_AddBoolToObject(s, "registered", registered);
+    cJSON_AddStringToObject(s, "state", vu_account_state_name(acc->state));
+    vu_json_output(s);
+}
+
 int vu_cmd_register(const vu_cli_args_t *args, vu_config_t *config)
 {
     if (!args || !config) return 1;
@@ -75,6 +88,9 @@ int vu_cmd_register(const vu_cli_args_t *args, vu_config_t *config)
             VU_LOG_INFO("Account %s: %s", acc->config.id,
                         vu_account_state_name(acc->state));
         }
+        if (args->global.json_output) {
+            emit_registration_result(acc, result == 0);
+        }
     } else {
         /* Register all enabled accounts */
         if (opts->unregister) {
@@ -100,9 +116,8 @@ int vu_cmd_register(const vu_cli_args_t *args, vu_config_t *config)
                             vu_account_state_name(acc->state));
 
                 if (args->global.json_output) {
-                    cJSON *json = vu_json_event_registered(acc->config.id,
-                                                            acc->config.reg_timeout_sec);
-                    vu_json_output(json);
+                    emit_registration_result(
+                        acc, acc->state == VU_ACCOUNT_STATE_REGISTERED);
                 }
             }
         }

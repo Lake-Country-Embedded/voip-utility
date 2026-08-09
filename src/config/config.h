@@ -125,6 +125,16 @@ vu_config_t vu_config_defaults(void);
 vu_error_t vu_config_load(vu_config_t *config, const char *path);
 
 /*
+ * Load configuration from an in-memory JSON string (the same schema
+ * vu_config_load reads from a file). Starts from defaults and overlays the
+ * document. Used for --config-json, letting callers pass accounts inline
+ * without writing a config file to disk.
+ *
+ * Returns VU_OK on success, error code on failure.
+ */
+vu_error_t vu_config_load_from_string(vu_config_t *config, const char *json);
+
+/*
  * Save configuration to file
  */
 vu_error_t vu_config_save(const vu_config_t *config, const char *path);

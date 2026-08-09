@@ -27,6 +27,8 @@ typedef enum {
 /* Global options (apply to all commands) */
 typedef struct vu_global_opts {
     const char *config_file;
+    const char *config_json;    /* Inline JSON config document (NULL = none).
+                                   Takes precedence over config_file. */
     const char *log_level;
     bool json_output;
     bool verbose;

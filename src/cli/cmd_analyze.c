@@ -6,7 +6,9 @@
 #include "cli/cli.h"
 #include "audio/analyzer.h"
 #include "audio/beep_detector.h"
+#include "util/json_output.h"
 #include "util/log.h"
+#include <cJSON.h>
 #include <stdio.h>
 
 int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
@@ -14,6 +16,7 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
     if (!args) return 1;
 
     const vu_analyze_opts_t *opts = &args->cmd.analyze;
+    const bool json = args->global.json_output;
 
     if (!opts->input_file) {
         VU_LOG_ERROR("Input file is required. Usage: voip-utility analyze <file>");
@@ -44,8 +47,21 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
     VU_LOG_INFO("Analyzed %zu frames (%u Hz, fft=%d)",
                 result_count, analysis.sample_rate, analysis.fft_size);
 
-    /* Show frequency statistics */
-    if (opts->show_stats || (!opts->show_beeps && !opts->show_dtmf)) {
+    /* Structured result for scripting (`-j`). Emitted once at the end so a
+     * consumer never has to parse the human-readable log lines. */
+    cJSON *jroot = NULL;
+    cJSON *jbeeps = NULL;
+    if (json) {
+        jroot = vu_json_event_create("analysis");
+        cJSON_AddStringToObject(jroot, "file", opts->input_file);
+        cJSON_AddNumberToObject(jroot, "sample_rate", analysis.sample_rate);
+        cJSON_AddNumberToObject(jroot, "fft_size", analysis.fft_size);
+        cJSON_AddNumberToObject(jroot, "frame_count", (double)result_count);
+    }
+
+    /* Show frequency statistics. Also computed (and attached to the JSON) in
+     * scripting mode regardless of the flag, so one call yields everything. */
+    if (opts->show_stats || json || (!opts->show_beeps && !opts->show_dtmf)) {
         /* Find dominant frequencies */
         float freq_sum = 0;
         float level_sum = 0;
@@ -63,26 +79,45 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
             }
         }
 
-        VU_LOG_INFO("Audio statistics:");
-        VU_LOG_INFO("  Total frames: %zu", result_count);
-        VU_LOG_INFO("  Valid frames (above threshold): %d", valid_count);
-        VU_LOG_INFO("  Peak level: %.1f dB", max_level);
-        VU_LOG_INFO("  Threshold: %.1f dB", analyzer_config.min_level_db);
+        double avg_freq = valid_count > 0 ? freq_sum / valid_count : 0.0;
+        double avg_level = valid_count > 0 ? level_sum / valid_count : 0.0;
 
-        /* Show first few frame details for debugging */
-        VU_LOG_DEBUG("First 5 frames:");
-        for (size_t i = 0; i < result_count && i < 5; i++) {
-            VU_LOG_DEBUG("  Frame %zu: freq=%.1f Hz, level=%.1f dB, valid=%d",
-                        i, results[i].frequency, results[i].magnitude_db, results[i].valid);
+        if (opts->show_stats || (!opts->show_beeps && !opts->show_dtmf)) {
+            VU_LOG_INFO("Audio statistics:");
+            VU_LOG_INFO("  Total frames: %zu", result_count);
+            VU_LOG_INFO("  Valid frames (above threshold): %d", valid_count);
+            VU_LOG_INFO("  Peak level: %.1f dB", max_level);
+            VU_LOG_INFO("  Threshold: %.1f dB", analyzer_config.min_level_db);
+
+            /* Show first few frame details for debugging */
+            VU_LOG_DEBUG("First 5 frames:");
+            for (size_t i = 0; i < result_count && i < 5; i++) {
+                VU_LOG_DEBUG("  Frame %zu: freq=%.1f Hz, level=%.1f dB, valid=%d",
+                            i, results[i].frequency, results[i].magnitude_db, results[i].valid);
+            }
+            if (valid_count > 0) {
+                VU_LOG_INFO("  Average frequency: %.1f Hz", avg_freq);
+                VU_LOG_INFO("  Average level: %.1f dB", avg_level);
+            }
         }
-        if (valid_count > 0) {
-            VU_LOG_INFO("  Average frequency: %.1f Hz", freq_sum / valid_count);
-            VU_LOG_INFO("  Average level: %.1f dB", level_sum / valid_count);
+
+        if (json) {
+            cJSON *jstats = cJSON_AddObjectToObject(jroot, "stats");
+            cJSON_AddNumberToObject(jstats, "total_frames", (double)result_count);
+            cJSON_AddNumberToObject(jstats, "valid_frames", valid_count);
+            cJSON_AddNumberToObject(jstats, "peak_db", max_level);
+            cJSON_AddNumberToObject(jstats, "avg_frequency_hz", avg_freq);
+            cJSON_AddNumberToObject(jstats, "avg_level_db", avg_level);
         }
     }
 
-    /* Detect beeps */
-    if (opts->show_beeps) {
+    /* Detect beeps. Run in scripting mode too so the JSON always carries a
+     * beep_count for `analyze -j`. */
+    if (opts->show_beeps || json) {
+        if (json) {
+            jbeeps = cJSON_AddArrayToObject(jroot, "beeps");
+        }
+
         vu_beep_config_t beep_config = config ? config->beep : (vu_beep_config_t){
             .min_level_db = -40,
             .min_duration_sec = 0.05,
@@ -104,26 +139,55 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
 
                 vu_beep_event_t event;
                 if (vu_beep_detector_process(detector, &results[i], &level, time, &event)) {
-                    VU_LOG_INFO("  Beep #%d: %.3fs - %.3fs (%.0fms) @ %.0fHz, %.1fdB",
-                                event.beep_index + 1,
-                                event.start_time_sec,
-                                event.end_time_sec,
-                                event.duration_sec * 1000,
-                                event.frequency_hz,
-                                event.avg_level_db);
+                    if (opts->show_beeps) {
+                        VU_LOG_INFO("  Beep #%d: %.3fs - %.3fs (%.0fms) @ %.0fHz, %.1fdB",
+                                    event.beep_index + 1,
+                                    event.start_time_sec,
+                                    event.end_time_sec,
+                                    event.duration_sec * 1000,
+                                    event.frequency_hz,
+                                    event.avg_level_db);
+                    }
+                    if (jbeeps) {
+                        cJSON *jb = cJSON_CreateObject();
+                        cJSON_AddNumberToObject(jb, "index", event.beep_index + 1);
+                        cJSON_AddNumberToObject(jb, "start_sec", event.start_time_sec);
+                        cJSON_AddNumberToObject(jb, "end_sec", event.end_time_sec);
+                        cJSON_AddNumberToObject(jb, "duration_ms", event.duration_sec * 1000);
+                        cJSON_AddNumberToObject(jb, "frequency_hz", event.frequency_hz);
+                        cJSON_AddNumberToObject(jb, "level_db", event.avg_level_db);
+                        cJSON_AddItemToArray(jbeeps, jb);
+                    }
                 }
             }
 
             /* Emit a beep that was still active at the end of the file. */
             vu_beep_event_t tail;
             if (vu_beep_detector_flush(detector, result_count * frame_duration, &tail)) {
-                VU_LOG_INFO("  Beep #%d: %.3fs - %.3fs (%.0fms) @ %.0fHz, %.1fdB",
-                            tail.beep_index + 1, tail.start_time_sec, tail.end_time_sec,
-                            tail.duration_sec * 1000, tail.frequency_hz, tail.avg_level_db);
+                if (opts->show_beeps) {
+                    VU_LOG_INFO("  Beep #%d: %.3fs - %.3fs (%.0fms) @ %.0fHz, %.1fdB",
+                                tail.beep_index + 1, tail.start_time_sec, tail.end_time_sec,
+                                tail.duration_sec * 1000, tail.frequency_hz, tail.avg_level_db);
+                }
+                if (jbeeps) {
+                    cJSON *jb = cJSON_CreateObject();
+                    cJSON_AddNumberToObject(jb, "index", tail.beep_index + 1);
+                    cJSON_AddNumberToObject(jb, "start_sec", tail.start_time_sec);
+                    cJSON_AddNumberToObject(jb, "end_sec", tail.end_time_sec);
+                    cJSON_AddNumberToObject(jb, "duration_ms", tail.duration_sec * 1000);
+                    cJSON_AddNumberToObject(jb, "frequency_hz", tail.frequency_hz);
+                    cJSON_AddNumberToObject(jb, "level_db", tail.avg_level_db);
+                    cJSON_AddItemToArray(jbeeps, jb);
+                }
             }
 
             const vu_beep_result_t *result = vu_beep_detector_get_result(detector);
-            VU_LOG_INFO("Detected beeps: %d", result->valid_beep_count);
+            if (opts->show_beeps) {
+                VU_LOG_INFO("Detected beeps: %d", result->valid_beep_count);
+            }
+            if (json) {
+                cJSON_AddNumberToObject(jroot, "beep_count", result->valid_beep_count);
+            }
 
             vu_beep_detector_destroy(detector);
         }
@@ -131,6 +195,11 @@ int vu_cmd_analyze(const vu_cli_args_t *args, vu_config_t *config)
 
     if (opts->show_dtmf) {
         VU_LOG_INFO("DTMF detection: (not yet implemented)");
+    }
+
+    if (json) {
+        /* Takes ownership of jroot and writes one JSON object to stdout. */
+        vu_json_output(jroot);
     }
 
     vu_analysis_free(&analysis);

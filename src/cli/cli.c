@@ -51,7 +51,8 @@ void vu_cli_print_help(const char *program_name)
     printf("  version      Show version information\n\n");
 
     printf("Global Options:\n");
-    printf("  -c, --config <file>    Configuration file path\n");
+    printf("  -c, --config <file>    Configuration file path ('-' = read JSON from stdin)\n");
+    printf("      --config-json <s>  Inline JSON config document (overrides --config)\n");
     printf("  -l, --log-level <lvl>  Log level (error, warn, info, debug, trace)\n");
     printf("  -j, --json             Output in JSON format\n");
     printf("  -v, --verbose          Enable verbose output (debug level)\n");
@@ -178,20 +179,22 @@ static vu_command_t parse_command(const char *str)
 }
 
 /* Long-only global option values (no short equivalent) */
-#define VU_OPT_SIP_PORT 1000
-#define VU_OPT_CODECS   1001
+#define VU_OPT_SIP_PORT    1000
+#define VU_OPT_CODECS      1001
+#define VU_OPT_CONFIG_JSON 1002
 
 /* Global options (parsed before command) */
 static struct option global_options[] = {
-    {"config",    required_argument, 0, 'c'},
-    {"log-level", required_argument, 0, 'l'},
-    {"json",      no_argument,       0, 'j'},
-    {"verbose",   no_argument,       0, 'v'},
-    {"quiet",     no_argument,       0, 'q'},
-    {"help",      no_argument,       0, 'h'},
-    {"version",   no_argument,       0, 'V'},
-    {"sip-port",  required_argument, 0, VU_OPT_SIP_PORT},
-    {"codecs",    required_argument, 0, VU_OPT_CODECS},
+    {"config",      required_argument, 0, 'c'},
+    {"config-json", required_argument, 0, VU_OPT_CONFIG_JSON},
+    {"log-level",   required_argument, 0, 'l'},
+    {"json",        no_argument,       0, 'j'},
+    {"verbose",     no_argument,       0, 'v'},
+    {"quiet",       no_argument,       0, 'q'},
+    {"help",        no_argument,       0, 'h'},
+    {"version",     no_argument,       0, 'V'},
+    {"sip-port",    required_argument, 0, VU_OPT_SIP_PORT},
+    {"codecs",      required_argument, 0, VU_OPT_CODECS},
     {0, 0, 0, 0}
 };
 
@@ -285,6 +288,9 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
         switch (opt) {
         case 'c':
             args->global.config_file = optarg;
+            break;
+        case VU_OPT_CONFIG_JSON:
+            args->global.config_json = optarg;
             break;
         case 'l':
             args->global.log_level = optarg;

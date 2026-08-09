@@ -114,6 +114,8 @@ int vu_cmd_call(const vu_cli_args_t *args, vu_config_t *config)
     g_call_mgr = &call_mgr;
 
     int result = 0;
+    int summary_call_id = -1;       /* captured while the call is live */
+    const char *fail_reason = NULL;
 
     /* Make call */
     if (args->global.json_output) {
@@ -123,6 +125,7 @@ int vu_cmd_call(const vu_cli_args_t *args, vu_config_t *config)
     vu_call_t *call = vu_call_make(&call_mgr, account, opts->uri);
     if (!call) {
         VU_LOG_ERROR("Failed to make call: %s", vu_get_last_error()->message);
+        fail_reason = "failed to place call";
         result = 1;
         goto cleanup;
     }
@@ -131,9 +134,13 @@ int vu_cmd_call(const vu_cli_args_t *args, vu_config_t *config)
     err = vu_call_wait_connected(call, opts->timeout_sec);
     if (err != VU_OK) {
         VU_LOG_ERROR("Call failed: %s", vu_error_str(err));
+        fail_reason = "call did not connect";
         result = 1;
         goto cleanup;
     }
+
+    /* pjsua_id is reset to -1 once the call ends; capture it for the summary. */
+    summary_call_id = call->pjsua_id;
 
     VU_LOG_INFO("Call connected");
     if (args->global.json_output) {
@@ -187,11 +194,31 @@ int vu_cmd_call(const vu_cli_args_t *args, vu_config_t *config)
     vu_call_hangup(call, 200);
 
     if (args->global.json_output) {
-        vu_json_output(vu_json_event_call_disconnected(call->pjsua_id, 200, "Normal",
+        /* Use the id captured while the call was live; call->pjsua_id has been
+         * reset to -1 by teardown at this point. */
+        int code = call->last_status_code ? call->last_status_code : 200;
+        const char *reason = call->last_status_text[0] ? call->last_status_text : "Normal";
+        vu_json_output(vu_json_event_call_disconnected(summary_call_id, code, reason,
                                                         vu_call_get_duration(call)));
     }
 
 cleanup:
+    /* Final consolidated result for scripting (`-j`), covering success and the
+     * failure paths above. Emitted while the call object is still valid. */
+    if (args->global.json_output) {
+        cJSON *summary = vu_call_to_json_result(call, summary_call_id,
+                                                result == 0, fail_reason);
+        if (summary) {
+            if (opts->dtmf) {
+                cJSON_AddStringToObject(summary, "dtmf_sent", opts->dtmf);
+            }
+            if (opts->record_path) {
+                cJSON_AddStringToObject(summary, "recording", opts->record_path);
+            }
+            vu_json_output(summary);
+        }
+    }
+
     g_call_mgr = NULL;
     /* Clear managers from UA before cleanup to prevent callback races */
     vu_ua_set_call_manager(NULL);

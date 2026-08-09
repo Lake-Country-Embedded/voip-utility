@@ -72,6 +72,18 @@ with `-c <file>`; without `-c`, `./voip-utility.json`,
 `~/.config/voip-utility/config.json`, and `/etc/voip-utility/config.json` are
 searched.
 
+The same JSON document can also be supplied **inline**, without writing a file:
+`--config-json '<json>'` passes it as an argument, and `-c -` reads it from
+stdin. Both accept the exact schema below and take precedence over the file
+search (`--config-json` wins over `-c`). This is convenient for scripting and
+test harnesses that build accounts programmatically and want to keep credentials
+out of on-disk config files.
+
+```bash
+voip-utility --config-json '{"accounts":[{"id":"a","username":"1001","server":"pbx"}]}' register -a a
+echo '{"accounts":[...]}' | voip-utility -c - register -a a
+```
+
 ```json
 {
   "accounts": [
@@ -123,10 +135,12 @@ set it to `true` only with a valid `ca_file`.
 voip-utility [GLOBAL OPTIONS] <command> [command options]
 ```
 
-Global options must come **before** the command: `-c/--config <file>`,
-`-l/--log-level <level>`, `-v/--verbose`, `-q/--quiet`, `-j/--json` (JSONL event
-output), `--sip-port <n>` (local UDP SIP port), `--codecs <list>` (e.g.
-`"opus/48000/2,PCMU/8000/1"`), `-V/--version`, `-h/--help`.
+Global options must come **before** the command: `-c/--config <file>` (`-` reads
+JSON config from stdin), `--config-json <json>` (inline JSON config document,
+overrides `-c`), `-l/--log-level <level>`, `-v/--verbose`, `-q/--quiet`,
+`-j/--json` (JSONL event output), `--sip-port <n>` (local UDP SIP port),
+`--codecs <list>` (e.g. `"opus/48000/2,PCMU/8000/1"`), `-V/--version`,
+`-h/--help`.
 
 ### register — test account registration
 
@@ -136,6 +150,9 @@ voip-utility -c config.json register -a alice --unregister
 ```
 `-a/--account` (omit for all enabled), `-t/--timeout <s>` (default 30),
 `-u/--unregister`.
+
+With `-j`, a `registration_result` object is emitted per account:
+`{"type":"registration_result","account":"alice","success":true,"registered":true,"state":"registered"}`.
 
 ### call — place an outbound call
 
@@ -150,6 +167,19 @@ voip-utility -c config.json call -a alice -u sip:1002@pbx.example.com \
 `-u/--uri` (required), `-d/--dtmf <digits>`, `-D/--dtmf-delay <ms>` (before sending),
 `-p/--play <wav>`, `-P/--play-delay <ms>`, `-r/--record <wav>`,
 `-H/--hangup-after <s>`, `-t/--timeout <s>` (connect timeout).
+
+With `-j`, in addition to the streaming events (`calling`, `call_connected`,
+`dtmf_sent`, `call_disconnected`), a final consolidated `call_result` summary is
+emitted so a script can read one object instead of correlating the stream:
+
+```json
+{"type":"call_result","success":true,"connected":true,"call_id":0,
+ "remote_uri":"sip:1002@pbx","account":"alice","connect_time_sec":0.011,
+ "duration_sec":2.7,"hangup_code":200,"codec":"PCMU/8000",
+ "dtmf_sent":"123","dtmf_received":"","recording":"out.wav"}
+```
+
+`receive` emits the same `call_result` summary.
 
 ### receive — wait for and answer calls
 
@@ -169,6 +199,17 @@ voip-utility analyze -s recording.wav      # statistics (default with no flag)
 `-b/--beeps` (list detected beeps + count), `-s/--stats` (frames, peak level,
 average frequency). The file's sample rate is auto-detected. Only 16-bit mono PCM
 WAV is supported; other formats are rejected. Exits 1 on a missing/unreadable file.
+
+**Scripting mode:** add the global `-j/--json` flag to emit a single structured
+`analysis` object on stdout (the human-readable report still goes to the log on
+stderr), so scripts parse JSON instead of log text:
+
+```bash
+voip-utility -j analyze -b recording.wav 2>/dev/null
+# {"type":"analysis","file":"recording.wav","sample_rate":8000,"beep_count":3,
+#  "stats":{"peak_db":-24.1,"avg_frequency_hz":1000,...},
+#  "beeps":[{"index":1,"start_sec":0.0,"duration_ms":256,"frequency_hz":1000,...}]}
+```
 
 ### test — run a JSON test scenario
 
@@ -413,6 +454,17 @@ meson test -C build
 Covers the FFT analyzer (multi-rate), beep detector, config, test parser, event
 bus, live media tap, the expectation evaluator, and the `analyze` command
 (driven end to end with runtime-generated WAVs).
+
+**Peer-to-peer self-test (no PBX, built binary):** the Python package can drive
+two local instances against each other to exercise the whole stack — calls,
+DTMF, media/analysis, codec negotiation, and the D-Bus daemon — with a positive
+*and* a negative case per feature:
+```bash
+pip install -e python && voip-utility-selftest
+```
+See **[docs/TEST_COVERAGE.md](docs/TEST_COVERAGE.md)** for the full feature ×
+test-surface coverage matrix, and **[python/README.md](python/README.md)** for
+the Python bindings and pytest fixtures.
 
 **Legacy JSON scenario suite (needs a PBX):**
 ```bash

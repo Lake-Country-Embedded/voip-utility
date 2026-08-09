@@ -70,12 +70,21 @@ int main(int argc, char **argv)
         vu_json_output_init(stdout);
     }
 
-    /* Load configuration */
-    err = vu_config_load(&config, args.global.config_file);
-    if (err != VU_OK && args.global.config_file) {
-        /* Config file was explicitly specified but failed to load */
-        VU_LOG_ERROR("Failed to load config: %s", vu_get_last_error()->message);
-        return 1;
+    /* Load configuration. --config-json (inline document) wins over --config;
+     * a config path of "-" is handled by vu_config_load reading stdin. */
+    if (args.global.config_json) {
+        err = vu_config_load_from_string(&config, args.global.config_json);
+        if (err != VU_OK) {
+            VU_LOG_ERROR("Failed to load inline config: %s", vu_get_last_error()->message);
+            return 1;
+        }
+    } else {
+        err = vu_config_load(&config, args.global.config_file);
+        if (err != VU_OK && args.global.config_file) {
+            /* Config file was explicitly specified but failed to load */
+            VU_LOG_ERROR("Failed to load config: %s", vu_get_last_error()->message);
+            return 1;
+        }
     }
 
     /* Override config log level if set via CLI */

@@ -208,6 +208,34 @@ static char *read_file(const char *path)
     return content;
 }
 
+/* Read all of stdin into a string (caller frees). NULL on error. */
+static char *read_stdin(void)
+{
+    size_t cap = 8192, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+
+    size_t n;
+    while ((n = fread(buf + len, 1, cap - len, stdin)) > 0) {
+        len += n;
+        if (len == cap) {
+            if (cap >= 10 * 1024 * 1024) break;  /* Max 10MB */
+            cap *= 2;
+            char *grown = realloc(buf, cap);
+            if (!grown) {
+                free(buf);
+                return NULL;
+            }
+            buf = grown;
+        }
+    }
+
+    char *shrunk = realloc(buf, len + 1);
+    if (shrunk) buf = shrunk;
+    buf[len] = '\0';
+    return buf;
+}
+
 /* Check if file exists */
 static bool file_exists(const char *path)
 {
@@ -227,66 +255,10 @@ static const char *get_home_dir(void)
     return "/tmp";
 }
 
-vu_error_t vu_config_load(vu_config_t *config, const char *path)
+/* Parse a JSON config document into an already-defaulted config struct. */
+static vu_error_t parse_config_json(vu_config_t *config, const char *content)
 {
-    if (!config) {
-        VU_SET_ERROR(VU_ERR_INVALID_ARG, "config is NULL");
-        return VU_ERR_INVALID_ARG;
-    }
-
-    /* Start with defaults */
-    *config = vu_config_defaults();
-
-    /* Determine config path */
-    char config_path[VU_MAX_PATH_LEN];
-    bool found = false;
-
-    if (path) {
-        safe_strcpy(config_path, sizeof(config_path), path);
-        if (file_exists(config_path)) {
-            found = true;
-        }
-    } else {
-        /* Try default locations */
-        const char *locations[] = {
-            "./voip-utility.json",
-            NULL,  /* Will be filled with ~/.config/voip-utility/config.json */
-            "/etc/voip-utility/config.json"
-        };
-
-        char home_config[VU_MAX_PATH_LEN];
-        snprintf(home_config, sizeof(home_config), "%s/.config/voip-utility/config.json",
-                 get_home_dir());
-        locations[1] = home_config;
-
-        for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++) {
-            if (file_exists(locations[i])) {
-                safe_strcpy(config_path, sizeof(config_path), locations[i]);
-                found = true;
-                break;
-            }
-        }
-    }
-
-    if (!found) {
-        if (path) {
-            VU_SET_ERROR(VU_ERR_CONFIG_NOT_FOUND, "Config file not found: %s", path);
-            return VU_ERR_CONFIG_NOT_FOUND;
-        }
-        /* No config file found, use defaults */
-        return VU_OK;
-    }
-
-    /* Read and parse config file */
-    char *content = read_file(config_path);
-    if (!content) {
-        VU_SET_ERROR(VU_ERR_IO, "Failed to read config file: %s", config_path);
-        return VU_ERR_IO;
-    }
-
     cJSON *root = cJSON_Parse(content);
-    free(content);
-
     if (!root) {
         const char *error_ptr = cJSON_GetErrorPtr();
         VU_SET_ERROR(VU_ERR_CONFIG_PARSE, "JSON parse error near: %.20s",
@@ -359,9 +331,104 @@ vu_error_t vu_config_load(vu_config_t *config, const char *path)
     config->json_output = json_get_bool(root, "json_output", config->json_output);
 
     cJSON_Delete(root);
-
-    VU_LOG_DEBUG("Loaded config from %s with %d accounts", config_path, config->account_count);
     return VU_OK;
+}
+
+vu_error_t vu_config_load_from_string(vu_config_t *config, const char *json)
+{
+    if (!config || !json) {
+        VU_SET_ERROR(VU_ERR_INVALID_ARG, "config or json is NULL");
+        return VU_ERR_INVALID_ARG;
+    }
+
+    /* Start with defaults, then overlay the supplied JSON document */
+    *config = vu_config_defaults();
+
+    vu_error_t err = parse_config_json(config, json);
+    if (err == VU_OK) {
+        VU_LOG_DEBUG("Loaded config from string with %d accounts", config->account_count);
+    }
+    return err;
+}
+
+vu_error_t vu_config_load(vu_config_t *config, const char *path)
+{
+    if (!config) {
+        VU_SET_ERROR(VU_ERR_INVALID_ARG, "config is NULL");
+        return VU_ERR_INVALID_ARG;
+    }
+
+    /* Start with defaults */
+    *config = vu_config_defaults();
+
+    /* A path of "-" means read the JSON config document from stdin */
+    if (path && strcmp(path, "-") == 0) {
+        char *content = read_stdin();
+        if (!content) {
+            VU_SET_ERROR(VU_ERR_IO, "Failed to read config from stdin");
+            return VU_ERR_IO;
+        }
+        vu_error_t err = parse_config_json(config, content);
+        free(content);
+        if (err == VU_OK) {
+            VU_LOG_DEBUG("Loaded config from stdin with %d accounts", config->account_count);
+        }
+        return err;
+    }
+
+    /* Determine config path */
+    char config_path[VU_MAX_PATH_LEN];
+    bool found = false;
+
+    if (path) {
+        safe_strcpy(config_path, sizeof(config_path), path);
+        if (file_exists(config_path)) {
+            found = true;
+        }
+    } else {
+        /* Try default locations */
+        const char *locations[] = {
+            "./voip-utility.json",
+            NULL,  /* Will be filled with ~/.config/voip-utility/config.json */
+            "/etc/voip-utility/config.json"
+        };
+
+        char home_config[VU_MAX_PATH_LEN];
+        snprintf(home_config, sizeof(home_config), "%s/.config/voip-utility/config.json",
+                 get_home_dir());
+        locations[1] = home_config;
+
+        for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++) {
+            if (file_exists(locations[i])) {
+                safe_strcpy(config_path, sizeof(config_path), locations[i]);
+                found = true;
+                break;
+            }
+        }
+    }
+
+    if (!found) {
+        if (path) {
+            VU_SET_ERROR(VU_ERR_CONFIG_NOT_FOUND, "Config file not found: %s", path);
+            return VU_ERR_CONFIG_NOT_FOUND;
+        }
+        /* No config file found, use defaults */
+        return VU_OK;
+    }
+
+    /* Read and parse config file */
+    char *content = read_file(config_path);
+    if (!content) {
+        VU_SET_ERROR(VU_ERR_IO, "Failed to read config file: %s", config_path);
+        return VU_ERR_IO;
+    }
+
+    vu_error_t parse_err = parse_config_json(config, content);
+    free(content);
+    if (parse_err == VU_OK) {
+        VU_LOG_DEBUG("Loaded config from %s with %d accounts", config_path, config->account_count);
+    }
+    return parse_err;
 }
 
 vu_error_t vu_config_save(const vu_config_t *config, const char *path)

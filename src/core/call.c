@@ -9,6 +9,8 @@
 #include "util/log.h"
 #include "util/error.h"
 #include "util/time_util.h"
+#include "util/json_output.h"
+#include <cJSON.h>
 #include <string.h>
 #include <stdio.h>
 #include <pthread.h>
@@ -310,6 +312,52 @@ double vu_call_get_duration(const vu_call_t *call)
     }
 
     return (double)(end - start) / 1000.0;
+}
+
+struct cJSON *vu_call_to_json_result(const vu_call_t *call, int call_id,
+                                     bool success, const char *error)
+{
+    cJSON *s = vu_json_event_create("call_result");
+    if (!s) return NULL;
+
+    cJSON_AddBoolToObject(s, "success", success);
+    cJSON_AddNumberToObject(s, "call_id", call_id);
+
+    if (call) {
+        bool connected = call->connect_time_ms > 0;
+        cJSON_AddBoolToObject(s, "connected", connected);
+        if (call->remote_uri[0]) {
+            cJSON_AddStringToObject(s, "remote_uri", call->remote_uri);
+        }
+        if (call->account_id[0]) {
+            cJSON_AddStringToObject(s, "account", call->account_id);
+        }
+        if (connected) {
+            cJSON_AddNumberToObject(s, "connect_time_sec",
+                (double)(call->connect_time_ms - call->start_time_ms) / 1000.0);
+        }
+        cJSON_AddNumberToObject(s, "duration_sec", vu_call_get_duration(call));
+        if (call->last_status_code) {
+            cJSON_AddNumberToObject(s, "hangup_code", call->last_status_code);
+        }
+        if (call->last_status_text[0]) {
+            cJSON_AddStringToObject(s, "hangup_reason", call->last_status_text);
+        }
+        if (call->codec[0]) {
+            cJSON_AddStringToObject(s, "codec", call->codec);
+        }
+        const char *rx = vu_call_get_dtmf_digits(call);
+        if (rx && rx[0]) {
+            cJSON_AddStringToObject(s, "dtmf_received", rx);
+        }
+    } else {
+        cJSON_AddBoolToObject(s, "connected", false);
+    }
+
+    if (error) {
+        cJSON_AddStringToObject(s, "error", error);
+    }
+    return s;
 }
 
 void vu_call_on_state_change(vu_call_t *call, pjsua_call_info *ci)

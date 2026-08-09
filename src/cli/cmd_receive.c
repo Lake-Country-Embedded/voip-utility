@@ -142,6 +142,8 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config)
     g_call_mgr = &call_mgr;
 
     int result = 0;
+    int summary_call_id = -1;       /* captured while the call is live */
+    const char *fail_reason = NULL;
 
     /* Wait for incoming call or timeout */
     vu_timer_t timer;
@@ -165,10 +167,14 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config)
     if (!call || call->state != VU_CALL_STATE_CONFIRMED) {
         if (opts->timeout_sec > 0) {
             VU_LOG_WARN("Timeout waiting for incoming call");
+            fail_reason = "timeout waiting for incoming call";
             result = 1;
         }
         goto cleanup;
     }
+
+    /* pjsua_id is reset to -1 once the call ends; capture it for the summary. */
+    summary_call_id = call->pjsua_id;
 
     VU_LOG_INFO("Call connected");
     if (args->global.json_output) {
@@ -208,11 +214,30 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config)
     }
 
     if (args->global.json_output) {
-        vu_json_output(vu_json_event_call_disconnected(call->pjsua_id, 200, "Normal",
+        /* Use the id captured while the call was live; call->pjsua_id has been
+         * reset to -1 by teardown at this point. */
+        int code = call->last_status_code ? call->last_status_code : 200;
+        const char *reason = call->last_status_text[0] ? call->last_status_text : "Normal";
+        vu_json_output(vu_json_event_call_disconnected(summary_call_id, code, reason,
                                                         vu_call_get_duration(call)));
     }
 
 cleanup:
+    /* Final consolidated result for scripting (`-j`). */
+    if (args->global.json_output) {
+        cJSON *summary = vu_call_to_json_result(call, summary_call_id,
+                                                result == 0, fail_reason);
+        if (summary) {
+            if (opts->dtmf) {
+                cJSON_AddStringToObject(summary, "dtmf_sent", opts->dtmf);
+            }
+            if (opts->record_path) {
+                cJSON_AddStringToObject(summary, "recording", opts->record_path);
+            }
+            vu_json_output(summary);
+        }
+    }
+
     g_call_mgr = NULL;
     g_opts = NULL;
     /* Clear managers from UA before cleanup to prevent callback races */

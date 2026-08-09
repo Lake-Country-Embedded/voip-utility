@@ -1,0 +1,8 @@
+Metadata-Version: 2.4
+Name: voip-utility
+Version: 0.1.0
+Summary: Python bindings and pytest fixtures for the voip-utility SIP testing tool
+License: MIT
+Requires-Python: >=3.9
+Provides-Extra: dev
+Requires-Dist: pytest>=7.0.0; extra == "dev"

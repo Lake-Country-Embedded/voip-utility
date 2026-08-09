@@ -153,6 +153,18 @@ const char *vu_call_media_state_name(vu_call_media_state_t state);
 double vu_call_get_duration(const vu_call_t *call);
 
 /*
+ * Build a structured "call_result" summary event for JSON output (scripting).
+ * Consolidates the outcome of a call/receive: success, connected, timing,
+ * negotiated codec, hangup code/reason, and received DTMF. call_id is passed
+ * explicitly because the pjsua handle is reset to -1 once the call ends, so the
+ * caller captures it while the call is live. call may be NULL (e.g. a call that
+ * never started); error is optional. Returns a cJSON object the caller owns
+ * (pass to vu_json_output, which takes ownership).
+ */
+struct cJSON *vu_call_to_json_result(const vu_call_t *call, int call_id,
+                                     bool success, const char *error);
+
+/*
  * Update call state from PJSUA callback
  */
 void vu_call_on_state_change(vu_call_t *call, pjsua_call_info *ci);

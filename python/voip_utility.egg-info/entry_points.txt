@@ -1,0 +1,5 @@
+[console_scripts]
+voip-utility-selftest = voip_utility.selftest:main
+
+[pytest11]
+voip_utility = voip_utility.pytest_plugin

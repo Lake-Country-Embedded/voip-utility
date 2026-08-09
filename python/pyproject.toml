@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voip-utility"
+version = "0.1.0"
+description = "Python bindings and pytest fixtures for the voip-utility SIP testing tool"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+# Runtime is pure stdlib (subprocess/json/threading + busctl). pytest is only
+# needed for the fixtures plugin and is expected in any test environment.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+]
+
+# Ship the pytest fixtures as a plugin: installing the package makes
+# voip_config / voip_client / voip_daemon / voip_scenario available.
+[project.entry-points.pytest11]
+voip_utility = "voip_utility.pytest_plugin"
+
+# Standalone self-test: validate a build by having two local instances call
+# each other (no PBX). Run `voip-utility-selftest`.
+[project.scripts]
+voip-utility-selftest = "voip_utility.selftest:main"
+
+[tool.setuptools.packages.find]
+include = ["voip_utility*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "e2e: end-to-end tests that drive the real binary (peer-to-peer, no PBX)",
+]

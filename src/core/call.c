@@ -15,6 +15,11 @@
 #include <stdio.h>
 #include <pthread.h>
 
+/* Set to 0 by the SIGINT/SIGTERM handler in main.c. Every wait loop must honour
+ * it, or a signal cannot interrupt the wait and the process is left to be
+ * killed with its SIP dialogs still open. */
+extern int vu_is_running(void);
+
 /* Guards the per-call DTMF buffer: PJSUA appends digits on a worker thread
  * while the main thread scans it. Held only for the buffer copy, never across
  * PJSIP calls. */
@@ -263,6 +268,19 @@ vu_error_t vu_call_wait_state(vu_call_t *call, vu_call_state_t state, int timeou
             VU_SET_ERROR(VU_ERR_CALL_FAILED, "Call disconnected");
             return VU_ERR_CALL_FAILED;
         }
+        /* A signal must break the wait. Without this the loop ran to
+         * `timeout_sec` regardless, so SIGTERM during an unanswered call could
+         * not unwind to the teardown that CANCELs it: the process was killed
+         * with the INVITE still outstanding and the callee kept ringing. A
+         * device with no inbound ring timeout (the default) then rings until
+         * something else hangs it up, and a single-call device rejects every
+         * later call as busy. Every other wait loop in this tool already
+         * checks this; this one did not. */
+        if (!vu_is_running()) {
+            VU_SET_ERROR(VU_ERR_CANCELLED, "Interrupted while waiting for call state %s",
+                         vu_call_state_name(state));
+            return VU_ERR_CANCELLED;
+        }
 
         vu_ua_poll(100);
     }
@@ -289,6 +307,10 @@ vu_call_t *vu_call_wait_incoming(vu_call_manager_t *mgr, int timeout_sec)
             if (mgr->calls[i].state == VU_CALL_STATE_INCOMING) {
                 return &mgr->calls[i];
             }
+        }
+        /* Same reason as `vu_call_wait_state`: a signal must break the wait. */
+        if (!vu_is_running()) {
+            return NULL;
         }
 
         vu_ua_poll(100);

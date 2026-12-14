@@ -83,3 +83,11 @@ def test_make_call_raises_on_negative(fake_binary, monkeypatch):
     monkeypatch.setattr(d, "_call", lambda *a, **k: [-1])
     with pytest.raises(Exception):
         d.make_call("alice", "sip:x@pbx")
+
+
+def test_get_sip_port(fake_binary, monkeypatch):
+    d = _make_daemon(fake_binary)
+    seen = []
+    monkeypatch.setattr(d, "_call", lambda *a, **k: seen.append(a) or [5099])
+    assert d.get_sip_port() == 5099
+    assert seen == [("GetSipPort",)]

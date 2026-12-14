@@ -49,6 +49,13 @@ vu_test_engine_t *vu_test_engine_create(const vu_config_t *config);
 void vu_test_engine_destroy(vu_test_engine_t *engine);
 
 /*
+ * Local UDP SIP port (0 = auto) and codec filter (NULL = all) applied when the
+ * engine initializes the UA. Call before vu_test_engine_run().
+ */
+void vu_test_engine_set_ua_options(vu_test_engine_t *engine, uint16_t sip_port,
+                                   const char *codecs);
+
+/*
  * Load test from file
  */
 vu_error_t vu_test_engine_load(vu_test_engine_t *engine, const char *test_file);

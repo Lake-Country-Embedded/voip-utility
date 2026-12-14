@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import socket
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -136,6 +137,23 @@ def check_receive_timeout(binary: Path) -> CheckResult:
     ok = (not result.ok) and bool(s.get("error"))
     return CheckResult("receive times out with no caller", "inbound receive", "negative", ok,
                        f"success={s.get('success')} error={s.get('error')}")
+
+
+def check_receive_reject(binary: Path) -> CheckResult:
+    cfg = _p2p_config()
+    rx_port = free_udp_port()
+    rx = VoipClient(cfg, binary_path=binary, sip_port=rx_port)
+    tx = VoipClient(cfg, binary_path=binary, sip_port=free_udp_port())
+    receiver = rx.receive("pb", reject=486, background=True, timeout=15)
+    time.sleep(1.0)
+    call = tx.call("pa", f"sip:pb@127.0.0.1:{rx_port}", hangup_after=2, timeout=8)
+    rx_result = receiver.stop()
+    cs, rs = call.summary or {}, rx_result.summary or {}
+    ok = (not call.ok and cs.get("hangup_code") == 486
+          and rx_result.ok and rs.get("rejected_code") == 486)
+    return CheckResult("receive --reject sends the status", "inbound receive", "negative",
+                       ok, f"caller code={cs.get('hangup_code')} "
+                           f"receiver rejected={rs.get('rejected_code')}")
 
 
 def check_dtmf_received(binary: Path) -> CheckResult:
@@ -276,6 +294,35 @@ def check_daemon_call(binary: Path) -> CheckResult:
                        "connected + hangup signals")
 
 
+def check_daemon_sip_port(binary: Path) -> CheckResult:
+    name = "daemon listens on --sip-port"
+    if not _busctl_available():
+        return CheckResult(name, "daemon", "positive", False, "busctl not installed",
+                           skipped=True)
+    cfg = _p2p_config()
+    d_port = free_udp_port()
+    tx = VoipClient(cfg, binary_path=binary, sip_port=free_udp_port())
+    try:
+        with VoipDaemon(cfg, binary_path=binary, sip_port=d_port) as d:
+            bound = d.get_sip_port()
+            if bound != d_port:
+                return CheckResult(name, "daemon", "positive", False,
+                                   f"bound port {bound}, requested {d_port}")
+            caller = threading.Thread(
+                target=tx.call, args=("pa", f"sip:pb@127.0.0.1:{d_port}"),
+                kwargs={"hangup_after": 2, "timeout": 8}, daemon=True)
+            caller.start()
+            cid = d.wait_incoming(timeout=8)
+            if cid is not None:
+                d.answer(cid, 486)
+            caller.join(timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(name, "daemon", "positive", False,
+                           f"{type(exc).__name__}: {exc}")
+    return CheckResult(name, "daemon", "positive", cid is not None,
+                       f"bound={bound} incoming={cid}")
+
+
 def check_daemon_dead_peer(binary: Path) -> CheckResult:
     if not _busctl_available():
         return CheckResult("daemon call to dead peer never connects", "daemon", "negative",
@@ -333,12 +380,12 @@ def check_config_inline(binary: Path) -> CheckResult:
 
 CHECKS: List[Callable[[Path], CheckResult]] = [
     check_call_connect, check_call_dead_peer,
-    check_receive_answer, check_receive_timeout,
+    check_receive_answer, check_receive_timeout, check_receive_reject,
     check_dtmf_received, check_dtmf_absent,
     check_media_beeps, check_media_silence,
     check_analyze_beeps, check_analyze_silence, check_analyze_missing,
     check_codec_match, check_codec_mismatch,
-    check_daemon_call, check_daemon_dead_peer,
+    check_daemon_call, check_daemon_sip_port, check_daemon_dead_peer,
     check_register_unreachable,
     check_config_inline, check_config_bad_json,
 ]

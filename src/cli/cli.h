@@ -67,6 +67,7 @@ typedef struct vu_receive_opts {
     int timeout_sec;            /* Wait timeout (0 = forever) */
     int answer_delay_ms;        /* Delay before answering */
     int hangup_after_sec;       /* Hangup after N seconds (0 = wait for remote) */
+    int reject_code;            /* Reject incoming calls with this SIP status (0 = off) */
     bool auto_answer;           /* Automatically answer incoming calls */
 } vu_receive_opts_t;
 

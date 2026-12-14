@@ -348,6 +348,12 @@ static int m_stop_record(sd_bus_message *m, void *userdata, sd_bus_error *e)
     return sd_bus_reply_method_return(m, "b", c != NULL);
 }
 
+static int m_get_sip_port(sd_bus_message *m, void *userdata, sd_bus_error *e)
+{
+    (void)userdata; (void)e;
+    return sd_bus_reply_method_return(m, "q", vu_ua_get_udp_port());
+}
+
 static int m_list_calls(sd_bus_message *m, void *userdata, sd_bus_error *e)
 {
     (void)e;
@@ -403,6 +409,7 @@ static const sd_bus_vtable manager_vtable[] = {
     SD_BUS_METHOD("StopRecord",      "i",  "b", m_stop_record,      SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("ListCalls",       "",   "a(isss)", m_list_calls, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetCall",         "i",  "bisssxxx", m_get_call,  SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("GetSipPort",      "",   "q", m_get_sip_port,     SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL("CallStateChanged", "is",  0),
     SD_BUS_SIGNAL("IncomingCall",     "iss", 0),
     SD_BUS_SIGNAL("DtmfReceived",     "is",  0),
@@ -421,7 +428,8 @@ static int on_signal(sd_event_source *s, const struct signalfd_siginfo *si, void
 
 /* ---------------------------------------------------------------- lifecycle */
 
-vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus)
+vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
+                         uint16_t sip_port, const char *codecs)
 {
     memset(&g_daemon, 0, sizeof(g_daemon));
     g_daemon.config = config;
@@ -432,10 +440,17 @@ vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus)
     strncpy(ua_cfg.tls_cert_file, config->tls_cert_file, sizeof(ua_cfg.tls_cert_file) - 1);
     strncpy(ua_cfg.tls_key_file, config->tls_key_file, sizeof(ua_cfg.tls_key_file) - 1);
     ua_cfg.tls_verify_server = config->tls_verify_server;
+    ua_cfg.sip_port = sip_port;
     if (vu_ua_init(&ua_cfg) != VU_OK) {
         VU_LOG_ERROR("Daemon: failed to initialize SIP UA");
         return VU_ERR_SIP_INIT;
     }
+    if (codecs && vu_ua_set_codec_filter(codecs) != VU_OK) {
+        VU_LOG_ERROR("Daemon: failed to apply codec filter '%s'", codecs);
+        vu_ua_shutdown();
+        return VU_ERR_INVALID_ARG;
+    }
+    VU_LOG_INFO("Daemon: SIP UDP transport on port %u", vu_ua_get_udp_port());
 
     g_daemon.evbus = vu_event_bus_create();
     if (!g_daemon.evbus) { vu_ua_shutdown(); return VU_ERR_NO_MEMORY; }

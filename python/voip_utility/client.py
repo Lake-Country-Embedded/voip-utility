@@ -284,6 +284,7 @@ class VoipClient:
         record: Optional[PathLike] = None,
         dtmf: Optional[str] = None,
         hangup_after: Optional[float] = None,
+        reject: Optional[int] = None,
         timeout: float = 60.0,
         background: bool = False,
         json_output: bool = True,
@@ -292,10 +293,13 @@ class VoipClient:
 
         With ``background=True`` returns a :class:`ReceiveHandle` immediately
         (the receiver keeps running until ``.stop()``); otherwise blocks and
-        returns a :class:`CommandResult`.
+        returns a :class:`CommandResult`. ``reject`` (a 300-699 SIP status)
+        rejects the incoming call instead of answering it.
         """
         args = ["receive", "-a", account, "-t", str(int(timeout))]
-        if auto_answer:
+        if reject is not None:
+            args += ["--reject", str(reject)]
+        elif auto_answer:
             args.append("--auto-answer")
         if answer_delay_ms is not None:
             args += ["--answer-delay", str(answer_delay_ms)]

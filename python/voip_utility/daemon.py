@@ -256,6 +256,11 @@ class VoipDaemon:
         return CallInfo(call_id=int(data[1]), state=str(data[2]),
                         remote_uri=str(data[3]), account=str(data[4]))
 
+    def get_sip_port(self) -> int:
+        """Local UDP port the daemon's SIP transport is bound to."""
+        data = self._call("GetSipPort")
+        return int(data[0]) if data else 0
+
     # -- event helpers -----------------------------------------------------
 
     def drain_events(self) -> List[Signal]:

@@ -53,3 +53,7 @@ vgcore.*
 # Test outputs
 test_output/
 *.test_output
+
+# Python build output (compiled files embed local paths)
+__pycache__/
+*.egg-info/

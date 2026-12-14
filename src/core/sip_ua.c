@@ -293,6 +293,14 @@ vu_ua_state_t vu_ua_get_state(void)
     return g_ua.state;
 }
 
+uint16_t vu_ua_get_udp_port(void)
+{
+    if (g_ua.state != VU_UA_STATE_RUNNING) return 0;
+    pjsua_transport_info info;
+    if (pjsua_transport_get_info(g_ua.udp_transport_id, &info) != PJ_SUCCESS) return 0;
+    return (uint16_t)pj_sockaddr_get_port(&info.local_addr);
+}
+
 bool vu_ua_is_running(void)
 {
     return g_ua.state == VU_UA_STATE_RUNNING;

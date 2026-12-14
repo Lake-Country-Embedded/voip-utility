@@ -138,7 +138,8 @@ voip-utility [GLOBAL OPTIONS] <command> [command options]
 Global options must come **before** the command: `-c/--config <file>` (`-` reads
 JSON config from stdin), `--config-json <json>` (inline JSON config document,
 overrides `-c`), `-l/--log-level <level>`, `-v/--verbose`, `-q/--quiet`,
-`-j/--json` (JSONL event output), `--sip-port <n>` (local UDP SIP port),
+`-j/--json` (JSONL event output), `--sip-port <n>` (local UDP SIP port, honored
+by every command that runs a SIP stack, including `daemon`),
 `--codecs <list>` (e.g. `"opus/48000/2,PCMU/8000/1"`), `-V/--version`,
 `-h/--help`.
 
@@ -186,7 +187,8 @@ emitted so a script can read one object instead of correlating the stream:
 ```bash
 voip-utility -c config.json receive -a bob --auto-answer -r out.wav --timeout 60
 ```
-`-A/--auto-answer`, `-D/--answer-delay <ms>`, `-r/--record <wav>`, `-p/--play <wav>`,
+`-A/--auto-answer`, `-R/--reject <code>` (reject with a 300-699 SIP status, e.g.
+486 or 603, then exit), `-D/--answer-delay <ms>`, `-r/--record <wav>`, `-p/--play <wav>`,
 `-d/--dtmf <digits>` (sent after answer), `-H/--hangup-after <s>`, `-t/--timeout <s>`
 (0 = forever).
 
@@ -345,6 +347,7 @@ busctl --user introspect com.lce.VoipUtility /com/lce/VoipUtility
 | `StartRecord(i, s)` / `StopRecord(i)` | → `b` | record the call |
 | `ListCalls()` | → `a(isss)` | id, state, remote uri, account |
 | `GetCall(i)` | → `bisssxxx` | found, id, state, remote, account, start/connect/end ms |
+| `GetSipPort()` | → `q` | local UDP port the SIP transport is bound to |
 
 **Signals:** `CallStateChanged(i,s)`, `IncomingCall(i,s,s)`, `DtmfReceived(i,s)`,
 `BeepDetected(i,d,d,d)` (id, frequency, duration, level), `MediaLevel(i,d,b)`,

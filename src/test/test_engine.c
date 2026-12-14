@@ -27,6 +27,8 @@ extern int vu_is_running(void);
 
 struct vu_test_engine {
     const vu_config_t *config;
+    uint16_t sip_port;
+    const char *codecs;
     vu_test_definition_t *test_def;
     vu_test_result_t result;
 
@@ -421,6 +423,14 @@ vu_test_engine_t *vu_test_engine_create(const vu_config_t *config)
     return engine;
 }
 
+void vu_test_engine_set_ua_options(vu_test_engine_t *engine, uint16_t sip_port,
+                                   const char *codecs)
+{
+    if (!engine) return;
+    engine->sip_port = sip_port;
+    engine->codecs = codecs;
+}
+
 void vu_test_engine_destroy(vu_test_engine_t *engine)
 {
     if (!engine) return;
@@ -532,12 +542,23 @@ vu_error_t vu_test_engine_run(vu_test_engine_t *engine)
     strncpy(ua_cfg.tls_cert_file, engine->config->tls_cert_file, sizeof(ua_cfg.tls_cert_file) - 1);
     strncpy(ua_cfg.tls_key_file, engine->config->tls_key_file, sizeof(ua_cfg.tls_key_file) - 1);
     ua_cfg.tls_verify_server = engine->config->tls_verify_server;
+    ua_cfg.sip_port = engine->sip_port;
     vu_error_t err = vu_ua_init(&ua_cfg);
     if (err != VU_OK) {
         engine->result.status = VU_TEST_ERROR;
         snprintf(engine->result.error_message, sizeof(engine->result.error_message),
                 "Failed to initialize SIP UA");
         return err;
+    }
+    if (engine->codecs) {
+        err = vu_ua_set_codec_filter(engine->codecs);
+        if (err != VU_OK) {
+            engine->result.status = VU_TEST_ERROR;
+            snprintf(engine->result.error_message, sizeof(engine->result.error_message),
+                    "Failed to apply codec filter '%s'", engine->codecs);
+            vu_ua_shutdown();
+            return err;
+        }
     }
 
     /* Set up callbacks. The step format drives everything off the event bus;

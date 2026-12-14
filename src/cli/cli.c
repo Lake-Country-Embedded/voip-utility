@@ -105,6 +105,7 @@ void vu_cli_print_command_help(vu_command_t cmd)
         printf("  -t, --timeout <sec>      Wait timeout (0 = forever)\n");
         printf("  -A, --auto-answer        Automatically answer incoming calls\n");
         printf("  -D, --answer-delay <ms>  Delay before answering (default: 0)\n");
+        printf("  -R, --reject <code>      Reject the call with a SIP status (300-699)\n");
         printf("  -r, --record <path>      Record audio to file\n");
         printf("  -p, --play <file>        Play audio file after answering\n");
         printf("  -d, --dtmf <digits>      Send DTMF after answering\n");
@@ -228,6 +229,7 @@ static struct option receive_options[] = {
     {"timeout",      required_argument, 0, 't'},
     {"auto-answer",  no_argument,       0, 'A'},
     {"answer-delay", required_argument, 0, 'D'},
+    {"reject",       required_argument, 0, 'R'},
     {"record",       required_argument, 0, 'r'},
     {"play",         required_argument, 0, 'p'},
     {"dtmf",         required_argument, 0, 'd'},
@@ -376,12 +378,20 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
         break;
 
     case VU_CMD_RECEIVE:
-        while ((opt = getopt_long(cmd_argc, cmd_argv, "a:t:AD:r:p:d:H:h", receive_options, NULL)) != -1) {
+        while ((opt = getopt_long(cmd_argc, cmd_argv, "a:t:AD:R:r:p:d:H:h", receive_options, NULL)) != -1) {
             switch (opt) {
             case 'a': args->cmd.receive.account_id = optarg; break;
             case 't': args->cmd.receive.timeout_sec = atoi(optarg); break;
             case 'A': args->cmd.receive.auto_answer = true; break;
             case 'D': args->cmd.receive.answer_delay_ms = atoi(optarg); break;
+            case 'R':
+                args->cmd.receive.reject_code = atoi(optarg);
+                if (args->cmd.receive.reject_code < 300 || args->cmd.receive.reject_code > 699) {
+                    VU_SET_ERROR(VU_ERR_INVALID_ARG,
+                                 "--reject needs a SIP status in 300-699, got '%s'", optarg);
+                    return VU_ERR_INVALID_ARG;
+                }
+                break;
             case 'r': args->cmd.receive.record_path = optarg; break;
             case 'p': args->cmd.receive.play_file = optarg; break;
             case 'd': args->cmd.receive.dtmf = optarg; break;

@@ -19,6 +19,8 @@ extern int vu_is_running(void);
 static vu_call_manager_t *g_call_mgr = NULL;
 static const vu_receive_opts_t *g_opts = NULL;
 static bool g_json_output = false;
+static vu_call_t *g_rejected_call = NULL;
+static int g_rejected_call_id = -1;
 
 static void on_incoming_call(int call_id, const char *from_uri, const char *to_uri)
 {
@@ -37,7 +39,15 @@ static void on_incoming_call(int call_id, const char *from_uri, const char *to_u
         call = vu_call_on_incoming(g_call_mgr, call_id, &ci);
     }
 
-    if (call && g_opts && g_opts->auto_answer) {
+    if (call && g_opts && g_opts->reject_code > 0) {
+        if (g_opts->answer_delay_ms > 0) {
+            vu_sleep_ms(g_opts->answer_delay_ms);
+        }
+        if (!g_rejected_call && vu_call_answer(call, g_opts->reject_code) == VU_OK) {
+            g_rejected_call = call;
+            g_rejected_call_id = call_id;
+        }
+    } else if (call && g_opts && g_opts->auto_answer) {
         if (g_opts->answer_delay_ms > 0) {
             vu_sleep_ms(g_opts->answer_delay_ms);
         }
@@ -62,6 +72,8 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config)
     const vu_receive_opts_t *opts = &args->cmd.receive;
     g_opts = opts;
     g_json_output = args->global.json_output;
+    g_rejected_call = NULL;
+    g_rejected_call_id = -1;
 
     /* Find account */
     vu_account_config_t *acc_cfg = NULL;
@@ -162,6 +174,20 @@ int vu_cmd_receive(const vu_cli_args_t *args, vu_config_t *config)
         if (call && call->state == VU_CALL_STATE_CONFIRMED) {
             break;
         }
+        if (g_rejected_call) {
+            break;
+        }
+    }
+
+    if (g_rejected_call) {
+        /* Let the final response go out and the disconnect callback land. */
+        for (int i = 0; i < 5 && g_rejected_call->state != VU_CALL_STATE_DISCONNECTED; i++) {
+            vu_ua_poll(100);
+        }
+        VU_LOG_INFO("Rejected incoming call with %d", opts->reject_code);
+        call = g_rejected_call;
+        summary_call_id = g_rejected_call_id;
+        goto cleanup;
     }
 
     if (!call || call->state != VU_CALL_STATE_CONFIRMED) {
@@ -234,12 +260,16 @@ cleanup:
             if (opts->record_path) {
                 cJSON_AddStringToObject(summary, "recording", opts->record_path);
             }
+            if (g_rejected_call) {
+                cJSON_AddNumberToObject(summary, "rejected_code", opts->reject_code);
+            }
             vu_json_output(summary);
         }
     }
 
     g_call_mgr = NULL;
     g_opts = NULL;
+    g_rejected_call = NULL;
     /* Clear managers from UA before cleanup to prevent callback races */
     vu_ua_set_call_manager(NULL);
     vu_ua_set_account_manager(NULL);

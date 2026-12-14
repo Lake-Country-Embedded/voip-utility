@@ -142,7 +142,7 @@ by grep):
 | `-v` | `--verbose` | — | false | Forces log level DEBUG |
 | `-q` | `--quiet` | — | false | Forces log level ERROR |
 | — | `--sip-port` | int | 0 (auto) | **UDP transport only** — see §12 |
-| — | `--codecs` | csv | null (all) | e.g. `opus/48000/2,PCMU/8000/1`; **`call`/`receive` only** |
+| — | `--codecs` | csv | null (all) | e.g. `opus/48000/2,PCMU/8000/1`; `call`/`receive`/`test`/`daemon` |
 | `-h` | `--help` | — | — | |
 | `-V` | `--version` | — | — | |
 
@@ -163,7 +163,7 @@ All numeric options use `atoi` with **no validation** — `--timeout abc` → `0
 Registers one account (`-a`) or all enabled accounts. Single-account failure → exit 1;
 **bulk-registration failures only warn and still exit 0** (`cmd_register.c:83-86`).
 `--unregister` for all accounts produces no output and no JSON.
-Ignores `--sip-port` and `--codecs` (unlike `call`/`receive`).
+Honors `--sip-port`; `--codecs` does not apply.
 
 ### 3.3 `call` (`cmd_call.c`)
 
@@ -214,7 +214,7 @@ optional record/play/DTMF → wait/hangup with code 200.
 | `-s` | `--stop-on-fail` | — | **parsed, never used** |
 
 Loads and runs a JSON test (§8). Exit 0 = pass, 1 = fail/error. `--sip-port`/`--codecs`
-are **not** applied by `test` (only TLS config is passed through, `test_engine.c:207-210`).
+are applied to the engine's UA via `vu_test_engine_set_ua_options()`.
 
 ### 3.6 `analyze` (`cmd_analyze.c`)
 

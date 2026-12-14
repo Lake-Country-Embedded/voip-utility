@@ -80,6 +80,22 @@ def test_call_dispatch(config, fake_binary, monkeypatch):
     assert "-H" in args and "10" in args
 
 
+def test_receive_reject_replaces_auto_answer(config, fake_binary, monkeypatch):
+    captured = {}
+
+    def fake_run(command, subcommand_args, timeout, json_output=False):
+        captured["args"] = list(subcommand_args)
+        from voip_utility.results import CommandResult
+        return CommandResult(command=command, ok=True, returncode=0)
+
+    client = VoipClient(config, binary_path=fake_binary)
+    monkeypatch.setattr(client, "_run", fake_run)
+    client.receive("alice", reject=486, timeout=5)
+    args = captured["args"]
+    assert "--reject" in args and args[args.index("--reject") + 1] == "486"
+    assert "--auto-answer" not in args
+
+
 def test_command_result_summary_picks_call_result():
     from voip_utility.results import CommandResult
     events = [

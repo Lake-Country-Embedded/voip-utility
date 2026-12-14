@@ -75,6 +75,11 @@ vu_error_t vu_ua_init(const vu_ua_config_t *config);
 vu_error_t vu_ua_set_codec_filter(const char *spec);
 
 /*
+ * Local port the UDP SIP transport is bound to (0 if not running).
+ */
+uint16_t vu_ua_get_udp_port(void);
+
+/*
  * Shutdown the SIP User Agent
  */
 void vu_ua_shutdown(void);

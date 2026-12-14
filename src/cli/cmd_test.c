@@ -26,6 +26,10 @@ int vu_cmd_test(const vu_cli_args_t *args, vu_config_t *config)
         return 1;
     }
 
+    vu_test_engine_set_ua_options(engine,
+        args->global.sip_port > 0 ? (uint16_t)args->global.sip_port : 0,
+        args->global.codecs);
+
     vu_error_t err = vu_test_engine_load(engine, opts->test_file);
     if (err != VU_OK) {
         VU_LOG_ERROR("Failed to load test: %s", vu_error_str(err));

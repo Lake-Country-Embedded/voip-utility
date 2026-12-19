@@ -6,7 +6,11 @@
  * every 12.8 ms. A window holds a digit when one row and one column tone are
  * loud enough, within 8 dB of each other, clear of the other tones in their
  * group, and carry most of the window's energy (speech does not). A digit
- * starts after two windows agree and ends after two that do not.
+ * starts after two windows agree and ends after two that do not. Once a digit
+ * is seen, a window whose strongest pair is the same digit keeps it going even
+ * if it fails the twist or clearance checks: tones regenerated through a
+ * wideband codec overshoot and clip for tens of ms at onset. A window holding
+ * a different digit ends the current one at once (digits sent back to back).
  */
 
 #include "audio/dtmf_detector.h"
@@ -46,6 +50,7 @@ struct vu_dtmf_detector {
 
     char pending;               /* candidate not yet confirmed */
     int pending_hits;
+    int pending_windows;        /* windows since the candidate appeared */
     char active;                /* confirmed digit, 0 when idle */
     int active_windows;
     int misses;
@@ -83,9 +88,11 @@ static double db(double ratio)
     return 20.0 * log10(ratio > 1e-12 ? ratio : 1e-12);
 }
 
-/* The digit this window holds, or 0. */
-static char classify(vu_dtmf_detector_t *d)
+/* The digit this window holds, or 0. `*loose` gets the strongest row/column
+ * pair when both are above the level floor, whatever the other checks say. */
+static char classify(vu_dtmf_detector_t *d, char *loose)
 {
+    *loose = 0;
     double ra[4], ca[4], energy = 0.0;
     for (size_t i = 0; i < d->window; i++) {
         energy += (double)d->buf[i] * d->buf[i];
@@ -100,6 +107,7 @@ static char classify(vu_dtmf_detector_t *d)
     int c = best_of(ca, &cbest, &csec);
 
     if (rbest < d->min_amp || cbest < d->min_amp) return 0;
+    *loose = KEYS[r][c];
     if (fabs(db(rbest / cbest)) > MAX_TWIST_DB) return 0;
     if (db(rbest / (rsec > 0 ? rsec : 1e-12)) < GROUP_CLEAR_DB) return 0;
     if (db(cbest / (csec > 0 ? csec : 1e-12)) < GROUP_CLEAR_DB) return 0;
@@ -126,27 +134,34 @@ static void end_digit(vu_dtmf_detector_t *d)
     d->misses = 0;
 }
 
-static void step(vu_dtmf_detector_t *d, char got)
+static void step(vu_dtmf_detector_t *d, char got, char loose)
 {
     if (d->active) {
-        if (got == d->active) {
+        if (got == d->active || (!got && loose == d->active)) {
             d->active_windows++;
             d->misses = 0;
             return;
         }
-        if (++d->misses < MISSES_TO_END) return;
+        if (!got && ++d->misses < MISSES_TO_END) return;
         end_digit(d);
     }
+    if (!got && d->pending && loose == d->pending) {
+        d->pending_windows++;   /* still sounding; wait for a clean window */
+        return;
+    }
     if (got && got == d->pending) {
+        d->pending_windows++;
         if (++d->pending_hits >= HITS_TO_START) {
             d->active = got;
-            d->active_windows = d->pending_hits;
+            d->active_windows = d->pending_windows;
             d->pending = 0;
             d->pending_hits = 0;
+            d->pending_windows = 0;
         }
     } else {
         d->pending = got;
         d->pending_hits = got ? 1 : 0;
+        d->pending_windows = d->pending_hits;
     }
 }
 
@@ -183,7 +198,9 @@ void vu_dtmf_detector_feed(vu_dtmf_detector_t *d, const int16_t *samples,
     for (size_t i = 0; i < count; i++) {
         d->buf[d->fill++] = (float)samples[i];
         if (d->fill == d->window) {
-            step(d, classify(d));
+            char loose;
+            char got = classify(d, &loose);
+            step(d, got, loose);
             memmove(d->buf, d->buf + d->hop,
                     (d->window - d->hop) * sizeof(float));
             d->fill = d->window - d->hop;
@@ -197,6 +214,7 @@ void vu_dtmf_detector_flush(vu_dtmf_detector_t *d)
     end_digit(d);
     d->pending = 0;
     d->pending_hits = 0;
+    d->pending_windows = 0;
 }
 
 void vu_dtmf_detector_destroy(vu_dtmf_detector_t *d)

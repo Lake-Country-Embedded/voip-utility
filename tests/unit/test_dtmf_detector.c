@@ -67,6 +67,25 @@ static void add_digit(unsigned rate, char key, double dbfs, double twist_db, int
     add_tones(rate, ROWS[idx / 4], dbfs, COLS[idx % 4], dbfs - twist_db, ms);
 }
 
+/* A digit as a PBX regenerates it through a wideband codec: clean for one
+ * window, then the row tone overshoots and clips for 50 ms, then settles. */
+static void add_overshooting_digit(unsigned rate, char key, int ms)
+{
+    const char *p = strchr(KEYS, key);
+    TEST_ASSERT_NOT_NULL(p);
+    int idx = (int)(p - KEYS);
+    double row = ROWS[idx / 4], col = COLS[idx % 4];
+    size_t start = g_len;
+    add_tones(rate, row, -12.0, col, -12.0, 30);
+    size_t hot = (size_t)rate * 50 / 1000;
+    for (size_t i = 0; i < hot && g_len < MAX_SAMPLES; i++, g_len++) {
+        double t = (double)(g_len - start) / rate;
+        double v = amp(0.0) * sin(2 * M_PI * row * t) + amp(-16.0) * sin(2 * M_PI * col * t);
+        g_pcm[g_len] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+    add_tones(rate, row, -12.0, col, -12.0, ms - 80);
+}
+
 static void add_silence(unsigned rate, int ms)
 {
     add_tones(rate, 0, 0, 0, 0, ms);
@@ -194,6 +213,24 @@ static void test_digits_in_noise(void)
     TEST_ASSERT_EQUAL_STRING("159#", g_digits);
 }
 
+static void test_back_to_back_digits(void)
+{
+    for (const char *k = "590*#"; *k; k++) add_digit(16000, *k, -10.0, 0.0, 90);
+    add_silence(16000, 100);
+    run(16000);
+    TEST_ASSERT_EQUAL_STRING("590*#", g_digits);
+    for (int i = 0; i < g_count; i++) TEST_ASSERT_INT_WITHIN(30, 90, g_durations[i]);
+}
+
+static void test_overshoot_at_onset(void)
+{
+    for (const char *k = "1590*#"; *k; k++) add_overshooting_digit(16000, *k, 130);
+    add_silence(16000, 100);
+    run(16000);
+    TEST_ASSERT_EQUAL_STRING("1590*#", g_digits);
+    for (int i = 0; i < g_count; i++) TEST_ASSERT_INT_WITHIN(30, 130, g_durations[i]);
+}
+
 static void test_twist(void)
 {
     add_digit(16000, '8', -10.0, 6.0, 100);    /* within limits */
@@ -225,6 +262,8 @@ int main(void)
     RUN_TEST(test_noise_ignored);
     RUN_TEST(test_digits_in_noise);
     RUN_TEST(test_twist);
+    RUN_TEST(test_back_to_back_digits);
+    RUN_TEST(test_overshoot_at_onset);
     RUN_TEST(test_rejects_bad_rate);
     return UNITY_END();
 }

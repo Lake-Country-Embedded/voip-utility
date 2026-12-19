@@ -458,6 +458,16 @@ vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
                          const char *codecs)
 {
     if (!bus_name || !*bus_name) bus_name = VU_DBUS_NAME;
+
+    /* SIGINT/SIGTERM go to the event loop. Block them before the UA starts its
+     * threads so every thread inherits the mask; otherwise the kernel hands the
+     * signal to a worker thread and the loop never sees it. */
+    sigset_t ss;
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGINT);
+    sigaddset(&ss, SIGTERM);
+    sigprocmask(SIG_BLOCK, &ss, NULL);
+
     memset(&g_daemon, 0, sizeof(g_daemon));
     g_daemon.config = config;
 
@@ -533,12 +543,6 @@ vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
                         EPOLLIN, on_evbus_readable, &g_daemon);
     if (r < 0) { result = VU_ERR_IO; goto cleanup; }
 
-    /* Handle SIGINT/SIGTERM via the loop (block first, as sd-event requires). */
-    sigset_t ss;
-    sigemptyset(&ss);
-    sigaddset(&ss, SIGINT);
-    sigaddset(&ss, SIGTERM);
-    sigprocmask(SIG_BLOCK, &ss, NULL);
     sd_event_add_signal(g_daemon.event, NULL, SIGINT, on_signal, &g_daemon);
     sd_event_add_signal(g_daemon.event, NULL, SIGTERM, on_signal, &g_daemon);
 

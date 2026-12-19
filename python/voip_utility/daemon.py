@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from .client import find_binary
+from .client import find_binary, signaling_args
 from .config import VoipConfig
 from .results import BeepEvent, CallInfo
 
@@ -70,6 +70,12 @@ def _parse_signal_line(line: str) -> Optional[Signal]:
     return Signal(member=msg.get("member", ""), data=list(payload.get("data", [])))
 
 
+def _lists_name(busctl_list: str, name: str) -> bool:
+    """Whether ``busctl list`` output has ``name`` as a whole first column."""
+    return any(line.split(None, 1)[:1] == [name]
+               for line in busctl_list.splitlines())
+
+
 class VoipDaemon:
     """Manage a voip-utility daemon and talk to it over D-Bus via busctl."""
 
@@ -82,6 +88,12 @@ class VoipDaemon:
         log_file: Optional[PathLike] = None,
         sip_port: Optional[int] = None,
         codecs: Optional[str] = None,
+        bus_name: str = BUS_NAME,
+        dtmf_method: Optional[str] = None,
+        dtmf_duration_ms: Optional[int] = None,
+        dtmf_info_type: Optional[str] = None,
+        detect_inband_dtmf: bool = False,
+        follow_redirects: bool = False,
     ):
         if bus not in ("session", "system"):
             raise ValueError(f"bus must be 'session' or 'system', got {bus!r}")
@@ -92,6 +104,10 @@ class VoipDaemon:
         self.log_file = Path(log_file) if log_file else None
         self.sip_port = sip_port
         self.codecs = codecs
+        self.bus_name = bus_name
+        self.signaling = signaling_args(
+            dtmf_method, dtmf_duration_ms, None, dtmf_info_type,
+            detect_inband_dtmf, follow_redirects)
 
         self._bus_flag = "--user" if bus == "session" else "--system"
         self._proc: Optional[subprocess.Popen] = None
@@ -108,14 +124,11 @@ class VoipDaemon:
 
         # Fail fast if a daemon already owns the name: otherwise our process
         # can't acquire it and we'd end up driving someone else's daemon.
-        listed = subprocess.run(
-            ["busctl", self._bus_flag, "list", "--no-pager"],
-            capture_output=True, text=True,
-        )
-        if BUS_NAME in listed.stdout:
+        if self._name_owned():
             raise DaemonError(
-                f"{BUS_NAME} is already owned on the {self.bus} bus; "
-                f"another voip-utility daemon is running"
+                f"{self.bus_name} is already owned on the {self.bus} bus; "
+                f"another voip-utility daemon is running (pass bus_name= to "
+                f"run several)"
             )
 
         log_fh = open(self.log_file, "w") if self.log_file else subprocess.DEVNULL
@@ -124,7 +137,10 @@ class VoipDaemon:
             argv += ["--sip-port", str(self.sip_port)]
         if self.codecs:
             argv += ["--codecs", self.codecs]
+        argv += self.signaling
         argv += ["daemon", "--session" if self.bus == "session" else "--system"]
+        if self.bus_name != BUS_NAME:
+            argv += ["--bus-name", self.bus_name]
         self._proc = subprocess.Popen(argv, stdout=log_fh, stderr=log_fh)
 
         self._wait_for_bus_name()
@@ -139,20 +155,23 @@ class VoipDaemon:
                     f"daemon exited during startup (code {self._proc.returncode}); "
                     f"see log {self.log_file or '(none)'}"
                 )
-            listed = subprocess.run(
-                ["busctl", self._bus_flag, "list", "--no-pager"],
-                capture_output=True, text=True,
-            )
-            if BUS_NAME in listed.stdout:
+            if self._name_owned():
                 return
             time.sleep(0.1)
         raise DaemonError(
-            f"daemon did not claim {BUS_NAME} within {self.startup_timeout}s"
+            f"daemon did not claim {self.bus_name} within {self.startup_timeout}s"
         )
+
+    def _name_owned(self) -> bool:
+        listed = subprocess.run(
+            ["busctl", self._bus_flag, "list", "--no-pager"],
+            capture_output=True, text=True,
+        )
+        return _lists_name(listed.stdout, self.bus_name)
 
     def _start_monitor(self) -> None:
         self._monitor = subprocess.Popen(
-            ["busctl", self._bus_flag, "--json=short", "monitor", BUS_NAME],
+            ["busctl", self._bus_flag, "--json=short", "monitor", self.bus_name],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self._reader = threading.Thread(target=self._read_signals, daemon=True)
@@ -189,7 +208,7 @@ class VoipDaemon:
 
     def _call(self, method: str, signature: str = "", *args: Any) -> List[Any]:
         cmd = ["busctl", self._bus_flag, "--json=short", "call",
-               BUS_NAME, OBJECT_PATH, INTERFACE, method]
+               self.bus_name, OBJECT_PATH, INTERFACE, method]
         if signature:
             cmd.append(signature)
             cmd += [str(a) for a in args]
@@ -225,8 +244,15 @@ class VoipDaemon:
         data = self._call("Hangup", "ii", call_id, code)
         return bool(data and data[0])
 
-    def send_dtmf(self, call_id: int, digits: str) -> bool:
-        data = self._call("SendDtmf", "is", call_id, digits)
+    def send_dtmf(self, call_id: int, digits: str, method: Optional[str] = None,
+                  duration_ms: Optional[int] = None) -> bool:
+        """Send digits; ``method`` is rfc4733, inband or info (default: the
+        daemon's ``--dtmf-method``), ``duration_ms`` the per-digit length."""
+        if method is None and duration_ms is None:
+            data = self._call("SendDtmf", "is", call_id, digits)
+        else:
+            data = self._call("SendDtmfWith", "issi", call_id, digits,
+                              method or "", int(duration_ms or 0))
         return bool(data and data[0])
 
     def play_file(self, call_id: int, wav: PathLike) -> bool:

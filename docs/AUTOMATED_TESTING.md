@@ -155,13 +155,15 @@ Pause execution for a specified duration.
 ```
 
 ### send_dtmf
-Send DTMF digits via RFC2833.
+Send DTMF digits, by default as RFC 4733 events (`--dtmf-method` changes the
+default). `method` (`rfc4733`, `inband`, `info`) and `duration_ms` override it for
+one step.
 
 ```json
-{"action": "send_dtmf", "digits": "1234#"}
+{"action": "send_dtmf", "digits": "1234#", "method": "info", "duration_ms": 200}
 ```
 
-Supported digits: `0-9`, `*`, `#`, `A-D`
+Supported digits: `0-9`, `*`, `#`, `A-D`, and `R` (hook flash, not in-band)
 
 ### expect_dtmf
 Verify DTMF digits were received. Place this in the receiver's actions.

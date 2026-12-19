@@ -28,7 +28,8 @@ scenarios, or a long-running daemon controlled over D-Bus.
 
 - **SIP registration** — register accounts with a PBX/registrar over UDP, TCP, or TLS.
 - **Outbound & inbound calls** — place calls, auto-answer, hang up with SIP codes.
-- **DTMF** — send RFC 2833 / SIP INFO digits and verify received digits (both directions).
+- **DTMF**: send digits as RFC 4733 events, in-band tones or SIP INFO, and verify
+  received digits with the method and duration each arrived by (both directions).
 - **Audio playback & recording** — play WAV files into a call, record call audio.
 - **Audio analysis** — FFT-based frequency and level detection; beep counting. The
   sample rate is detected from the file, so timing is correct at any rate.
@@ -143,6 +144,22 @@ by every command that runs a SIP stack, including `daemon`),
 `--codecs <list>` (e.g. `"opus/48000/2,PCMU/8000/1"`), `-V/--version`,
 `-h/--help`.
 
+DTMF and redirect options, also global:
+
+| Option | Default | Effect |
+|---|---|---|
+| `--dtmf-method <m>` | `rfc4733` | how digits are sent: `rfc4733` (RTP events), `inband` (tones mixed into the audio) or `info` (SIP INFO) |
+| `--dtmf-duration <ms>` | 100 | per-digit length |
+| `--dtmf-gap <ms>` | 100 | silence between in-band digits |
+| `--dtmf-info-type <t>` | `dtmf-relay` | SIP INFO body: `application/dtmf-relay` or `application/dtmf` |
+| `--detect-inband-dtmf` | off | also detect DTMF tones in the received audio |
+| `--follow-redirects` | off | follow a 3xx to its first contact instead of ending the call |
+
+`R` in a digit string is a hook flash (event 16 / `Signal=16`); it cannot be sent
+in-band. RFC 4733 and SIP INFO digits are always received; in-band detection is a
+Goertzel detector (twist and 6 dB per-group dominance checks, -36 dBFS floor,
+digits of 40 ms or more).
+
 ### register — test account registration
 
 ```bash
@@ -177,8 +194,14 @@ emitted so a script can read one object instead of correlating the stream:
 {"type":"call_result","success":true,"connected":true,"call_id":0,
  "remote_uri":"sip:1002@pbx","account":"alice","connect_time_sec":0.011,
  "duration_sec":2.7,"hangup_code":200,"codec":"PCMU/8000",
- "dtmf_sent":"123","dtmf_received":"","recording":"out.wav"}
+ "dtmf_sent":"123","dtmf_received":"9",
+ "dtmf_events":[{"digit":"9","method":"inband","duration_ms":165}],
+ "redirected_to":null,"recording":"out.wav"}
 ```
+
+`dtmf_events` lists each received digit with the method it arrived by
+(`rfc4733`, `inband`, `info`) and its duration (-1 when unknown).
+`redirected_to` is the contact a followed 3xx sent the call to.
 
 `receive` emits the same `call_result` summary.
 
@@ -308,7 +331,7 @@ caller).
 | `make_call` | imperative + outcome | `expect`: `accepted`\|`ringing`\|`rejected`, `timeout_ms` |
 | `answer` / `hangup` | imperative | `code` (default 200) |
 | `wait` | imperative | `seconds` |
-| `send_dtmf` | imperative | `digits`, `inter_digit_ms` |
+| `send_dtmf` | imperative | `digits`, `inter_digit_ms`, `method`, `duration_ms` |
 | `play_audio` / `record_audio` | imperative | `file` |
 | `expect_state` | expectation | `state`: `connected`\|`ringing`\|`idle`, `min_ms`/`max_ms` |
 | `expect_dtmf` | expectation | `pattern`, `timeout_ms` |
@@ -326,8 +349,9 @@ events. See `docs/AUTOMATED_TESTING.md`, `examples/steps_ivr_test.json`, and
 
 Run voip-utility as a daemon and control it over D-Bus. It owns one SIP endpoint,
 registers the configured accounts, and exposes call control plus live event
-signals. Bus name `com.lce.VoipUtility`, object `/com/lce/VoipUtility`,
-interface `com.lce.VoipUtility.Manager`.
+signals. Bus name `com.lce.VoipUtility` (change it with `daemon --bus-name`
+to run several daemons on one bus), object `/com/lce/VoipUtility`, interface
+`com.lce.VoipUtility.Manager`.
 
 ```bash
 voip-utility -c config.json daemon --session &
@@ -343,13 +367,14 @@ busctl --user introspect com.lce.VoipUtility /com/lce/VoipUtility
 | `Answer(i, i)` | → `b` | answer (call id, SIP code) |
 | `Hangup(i, i)` | → `b` | hang up (call id, SIP code) |
 | `SendDtmf(i, s)` | → `b` | send DTMF digits |
+| `SendDtmfWith(i, s, s, i)` | → `b` | send by method (`""` = default) and per-digit ms (0 = default) |
 | `PlayFile(i, s)` | → `b` | play a WAV into the call |
 | `StartRecord(i, s)` / `StopRecord(i)` | → `b` | record the call |
 | `ListCalls()` | → `a(isss)` | id, state, remote uri, account |
 | `GetCall(i)` | → `bisssxxx` | found, id, state, remote, account, start/connect/end ms |
 | `GetSipPort()` | → `q` | local UDP port the SIP transport is bound to |
 
-**Signals:** `CallStateChanged(i,s)`, `IncomingCall(i,s,s)`, `DtmfReceived(i,s)`,
+**Signals:** `CallStateChanged(i,s)`, `IncomingCall(i,s,s)`, `DtmfReceived(i,s,s,i)` (id, digit, method, duration ms),
 `BeepDetected(i,d,d,d)` (id, frequency, duration, level), `MediaLevel(i,d,b)`,
 `CallEnded(i,i)`.
 
@@ -497,8 +522,9 @@ detection, the step vocabulary, and peer-to-peer codec negotiation.
   the TLS port) is reachable; run with `-v`.
 - **No audio / wrong codec** — ensure a common codec with the peer (`--codecs`),
   and that WAV files are PCM 16-bit mono; check RTP ports aren't blocked.
-- **DTMF not received** — add a short wait before sending; confirm RFC 2833 is
-  enabled on the PBX.
+- **DTMF not received**: add a short wait before sending; confirm the PBX and
+  peer agree on the method (`--dtmf-method`), and pass `--detect-inband-dtmf`
+  when the far end sends tones.
 - **Beeps not detected** — lower `min_level_db` (e.g. -50), verify the recording
   isn't silence, and check `min_duration_sec` matches the beep length.
 - **`SSL_get1_peer_certificate` link error** — PJSIP/OpenSSL version mismatch; see

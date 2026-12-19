@@ -6,8 +6,14 @@
 #include "core/sip_ua.h"
 #include "core/account.h"
 #include "core/call.h"
+#include "core/dtmf.h"
+#include "core/dtmf_media.h"
 #include "util/log.h"
 #include "util/error.h"
+#include <stdio.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 
 /* Global UA state */
@@ -34,7 +40,18 @@ static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
                              pjsip_rx_data *rdata);
 static void on_call_state(pjsua_call_id call_id, pjsip_event *e);
 static void on_call_media_state(pjsua_call_id call_id);
-static void on_dtmf_digit2(pjsua_call_id call_id, const pjsua_dtmf_info *info);
+static void on_dtmf_event(pjsua_call_id call_id, const pjsua_dtmf_event *event);
+static void on_call_tsx_state(pjsua_call_id call_id, pjsip_transaction *tsx, pjsip_event *e);
+static pjsip_redirect_op on_call_redirected(pjsua_call_id call_id,
+                                            const pjsip_uri *target,
+                                            const pjsip_event *e);
+
+static bool g_follow_redirects;
+
+void vu_ua_set_follow_redirects(bool follow)
+{
+    g_follow_redirects = follow;
+}
 
 vu_ua_config_t vu_ua_default_config(void)
 {
@@ -83,7 +100,11 @@ vu_error_t vu_ua_init(const vu_ua_config_t *config)
     ua_cfg.cb.on_incoming_call = on_incoming_call;
     ua_cfg.cb.on_call_state = on_call_state;
     ua_cfg.cb.on_call_media_state = on_call_media_state;
-    ua_cfg.cb.on_dtmf_digit2 = on_dtmf_digit2;
+    ua_cfg.cb.on_dtmf_event = on_dtmf_event;
+    ua_cfg.cb.on_call_tsx_state = on_call_tsx_state;
+    if (g_follow_redirects) {
+        ua_cfg.cb.on_call_redirected = on_call_redirected;
+    }
 
     /* Configure logging */
     log_cfg.level = cfg.log_level;
@@ -456,17 +477,128 @@ static void on_call_media_state(pjsua_call_id call_id)
     if (ci.media_status == PJSUA_CALL_MEDIA_ACTIVE) {
         pjsua_conf_connect(ci.conf_slot, 0);
         pjsua_conf_connect(0, ci.conf_slot);
+        if (vu_dtmf_inband_detect_enabled() && g_ua.call_mgr) {
+            vu_call_t *call = vu_call_find_by_pjsua_id(g_ua.call_mgr, call_id);
+            if (call && vu_dtmf_media_start_detect(call) != VU_OK) {
+                VU_LOG_WARN("In-band DTMF detection unavailable on call %d", call_id);
+            }
+        }
     }
 }
 
-static void on_dtmf_digit2(pjsua_call_id call_id, const pjsua_dtmf_info *info)
+void vu_ua_dispatch_dtmf(int call_id, char digit, int duration_ms,
+                         vu_dtmf_method_t method)
 {
-    VU_LOG_DEBUG("DTMF received: id=%d digit=%c duration=%d",
-                 call_id, info->digit, info->duration);
-
     if (g_ua.callbacks.on_dtmf_digit) {
-        g_ua.callbacks.on_dtmf_digit(call_id, info->digit, info->duration);
+        g_ua.callbacks.on_dtmf_digit(call_id, digit, duration_ms, method);
     }
+}
+
+/* Map an INFO signal value ("5", "#", "16") to a digit; 0 if invalid. */
+static char info_signal_digit(const char *v)
+{
+    while (*v == ' ' || *v == '\t') v++;
+    if (strncmp(v, "16", 2) == 0) return 'R';
+    if (*v && strchr("0123456789*#ABCDabcd", *v)) return (char)toupper((unsigned char)*v);
+    return 0;
+}
+
+/* SIP INFO DTMF is handled here rather than by pjsua, whose dtmf-relay parser
+ * keeps only the first character of Signal (so flash, 16, reads as 1) and which
+ * ignores application/dtmf. Answering moves the transaction past TRYING, so
+ * pjsua's own handler skips it. */
+static void on_call_tsx_state(pjsua_call_id call_id, pjsip_transaction *tsx, pjsip_event *e)
+{
+    static const pj_str_t STR_APPLICATION = { "application", 11 };
+    static const pj_str_t STR_DTMF = { "dtmf", 4 };
+    static const pj_str_t STR_DTMF_RELAY = { "dtmf-relay", 10 };
+
+    if (tsx->role != PJSIP_ROLE_UAS || tsx->state != PJSIP_TSX_STATE_TRYING ||
+        pjsip_method_cmp(&tsx->method, &pjsip_info_method) != 0 ||
+        e->body.tsx_state.type != PJSIP_EVENT_RX_MSG) {
+        return;
+    }
+    pjsip_rx_data *rdata = e->body.tsx_state.src.rdata;
+    pjsip_msg_body *body = rdata->msg_info.msg->body;
+    if (!body || !body->len || pj_stricmp(&body->content_type.type, &STR_APPLICATION) != 0) {
+        return;
+    }
+    bool relay = pj_stricmp(&body->content_type.subtype, &STR_DTMF_RELAY) == 0;
+    if (!relay && pj_stricmp(&body->content_type.subtype, &STR_DTMF) != 0) return;
+
+    char text[256];
+    unsigned n = body->len < sizeof(text) - 1 ? body->len : sizeof(text) - 1;
+    memcpy(text, body->data, n);
+    text[n] = '\0';
+
+    char digit = 0;
+    int duration = -1;
+    if (relay) {
+        char *save = NULL;
+        for (char *line = strtok_r(text, "\r\n", &save); line;
+             line = strtok_r(NULL, "\r\n", &save)) {
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            if (strncasecmp(line, "Signal", 6) == 0) digit = info_signal_digit(eq + 1);
+            else if (strncasecmp(line, "Duration", 8) == 0) duration = atoi(eq + 1);
+        }
+    } else {
+        digit = info_signal_digit(text);
+    }
+
+    pjsip_tx_data *tdata;
+    if (pjsip_endpt_create_response(tsx->endpt, rdata, digit ? 200 : 400, NULL, &tdata) == PJ_SUCCESS) {
+        pjsip_tsx_send_msg(tsx, tdata);
+    }
+    if (digit) vu_ua_dispatch_dtmf(call_id, digit, duration, VU_DTMF_SIP_INFO);
+}
+
+/* A digit is reported when it starts (RFC 4733) or arrives whole (INFO); the
+ * RFC 4733 end of event then fills in its duration. */
+static void on_dtmf_event(pjsua_call_id call_id, const pjsua_dtmf_event *ev)
+{
+    bool end = (ev->flags & PJMEDIA_STREAM_DTMF_IS_END) != 0;
+    bool update = (ev->flags & PJMEDIA_STREAM_DTMF_IS_UPDATE) != 0;
+    int duration = ev->duration == PJSUA_UNKNOWN_DTMF_DURATION ? -1 : (int)ev->duration;
+    vu_dtmf_method_t method = ev->method == PJSUA_DTMF_METHOD_SIP_INFO
+                              ? VU_DTMF_SIP_INFO : VU_DTMF_RFC2833;
+
+    VU_LOG_DEBUG("DTMF event: id=%d digit=%c duration=%d flags=%u",
+                 call_id, (char)ev->digit, duration, ev->flags);
+
+    static char open_digit[PJSUA_MAX_CALLS];
+    if (call_id < 0 || call_id >= PJSUA_MAX_CALLS) return;
+
+    if (end && open_digit[call_id] == (char)ev->digit) {
+        open_digit[call_id] = 0;
+        if (g_ua.call_mgr) {
+            vu_call_t *call = vu_call_find_by_pjsua_id(g_ua.call_mgr, call_id);
+            if (call) vu_call_close_dtmf(call, (char)ev->digit, duration);
+        }
+        return;
+    }
+    if (update && !end) return;
+    open_digit[call_id] = end ? 0 : (char)ev->digit;
+    vu_ua_dispatch_dtmf(call_id, (char)ev->digit, end ? duration : -1, method);
+}
+
+static pjsip_redirect_op on_call_redirected(pjsua_call_id call_id,
+                                            const pjsip_uri *target,
+                                            const pjsip_event *e)
+{
+    (void)e;
+    char uri[VU_MAX_URI_LEN];
+    int len = pjsip_uri_print(PJSIP_URI_IN_FROMTO_HDR, target, uri, sizeof(uri) - 1);
+    uri[len > 0 ? len : 0] = '\0';
+    VU_LOG_INFO("Call %d redirected to %s, following", call_id, uri);
+
+    if (g_ua.call_mgr) {
+        vu_call_t *call = vu_call_find_by_pjsua_id(g_ua.call_mgr, call_id);
+        if (call) {
+            snprintf(call->redirected_to, sizeof(call->redirected_to), "%s", uri);
+        }
+    }
+    return PJSIP_REDIRECT_ACCEPT_REPLACE;
 }
 
 pjsua_transport_id vu_ua_get_udp_transport_id(void)

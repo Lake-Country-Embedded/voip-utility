@@ -47,7 +47,7 @@ typedef struct vu_event {
         struct { char from[128]; char to[128]; } incoming;
         struct { int state; int last_status; } call_state;  /* state = vu_call_status_t */
         struct { int media_status; } media_state;
-        struct { char digit; int duration_ms; } dtmf;
+        struct { char digit; int duration_ms; int method; } dtmf;
         vu_beep_event_t beep;
         struct { float rms_db; bool silence; } level;
         struct { int code; char reason[64]; } ended;

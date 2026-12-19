@@ -59,6 +59,12 @@ void vu_cli_print_help(const char *program_name)
     printf("  -q, --quiet            Quiet mode (errors only)\n");
     printf("      --sip-port <port>  Local SIP listen port (0 = auto)\n");
     printf("      --codecs <spec>    Restrict to a codec, e.g. PCMU/8000/1\n");
+    printf("      --dtmf-method <m>  DTMF send method: rfc4733 (default), inband, info\n");
+    printf("      --dtmf-duration <ms>  Per-digit duration (default 100)\n");
+    printf("      --dtmf-gap <ms>    Gap between in-band digits (default 100)\n");
+    printf("      --dtmf-info-type <t>  SIP INFO body: dtmf-relay (default) or dtmf\n");
+    printf("      --detect-inband-dtmf  Also detect DTMF tones in received audio\n");
+    printf("      --follow-redirects Follow 3xx redirects instead of ending the call\n");
     printf("  -h, --help             Show help for command\n");
     printf("  -V, --version          Show version\n\n");
 
@@ -126,6 +132,7 @@ void vu_cli_print_command_help(vu_command_t cmd)
         printf("Interactive REPL for manual testing.\n\n");
         printf("Options:\n");
         printf("  -a, --account <id>   Default account to use\n");
+        printf("      --bus-name <n>   Daemon bus name (default com.lce.VoipUtility)\n");
         break;
 
     case VU_CMD_ANALYZE:
@@ -145,6 +152,8 @@ void vu_cli_print_command_help(vu_command_t cmd)
         printf("Options:\n");
         printf("  -U, --user, --session   Use the session/user bus (default)\n");
         printf("  -S, --system            Use the system bus\n");
+        printf("      --bus-name <name>   Bus name to own, so several daemons can share\n");
+        printf("                          a bus (default com.lce.VoipUtility)\n");
         break;
 
     default:
@@ -183,6 +192,13 @@ static vu_command_t parse_command(const char *str)
 #define VU_OPT_SIP_PORT    1000
 #define VU_OPT_CODECS      1001
 #define VU_OPT_CONFIG_JSON 1002
+#define VU_OPT_DTMF_METHOD 1003
+#define VU_OPT_DTMF_DURATION 1004
+#define VU_OPT_DTMF_GAP    1005
+#define VU_OPT_DTMF_INFO_TYPE 1006
+#define VU_OPT_DETECT_INBAND 1007
+#define VU_OPT_FOLLOW_REDIRECTS 1008
+#define VU_OPT_BUS_NAME    1009
 
 /* Global options (parsed before command) */
 static struct option global_options[] = {
@@ -196,6 +212,12 @@ static struct option global_options[] = {
     {"version",     no_argument,       0, 'V'},
     {"sip-port",    required_argument, 0, VU_OPT_SIP_PORT},
     {"codecs",      required_argument, 0, VU_OPT_CODECS},
+    {"dtmf-method", required_argument, 0, VU_OPT_DTMF_METHOD},
+    {"dtmf-duration", required_argument, 0, VU_OPT_DTMF_DURATION},
+    {"dtmf-gap",    required_argument, 0, VU_OPT_DTMF_GAP},
+    {"dtmf-info-type", required_argument, 0, VU_OPT_DTMF_INFO_TYPE},
+    {"detect-inband-dtmf", no_argument, 0, VU_OPT_DETECT_INBAND},
+    {"follow-redirects", no_argument, 0, VU_OPT_FOLLOW_REDIRECTS},
     {0, 0, 0, 0}
 };
 
@@ -250,6 +272,7 @@ static struct option test_options[] = {
 /* Interactive command options */
 static struct option interactive_options[] = {
     {"account", required_argument, 0, 'a'},
+    {"bus-name", required_argument, 0, VU_OPT_BUS_NAME},
     {"system",  no_argument,       0, 'S'},
     {"help",    no_argument,       0, 'h'},
     {0, 0, 0, 0}
@@ -266,6 +289,7 @@ static struct option analyze_options[] = {
 
 /* Daemon command options */
 static struct option daemon_options[] = {
+    {"bus-name", required_argument, 0, VU_OPT_BUS_NAME},
     {"system",  no_argument, 0, 'S'},
     {"user",    no_argument, 0, 'U'},
     {"session", no_argument, 0, 'U'},
@@ -281,6 +305,7 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
 
     /* Initialize with zeros - command-specific defaults set after command is known */
     memset(args, 0, sizeof(*args));
+    args->global.dtmf_gap_ms = -1;
 
     /* Parse global options first */
     int opt;
@@ -311,6 +336,24 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
             break;
         case VU_OPT_CODECS:
             args->global.codecs = optarg;
+            break;
+        case VU_OPT_DTMF_METHOD:
+            args->global.dtmf_method = optarg;
+            break;
+        case VU_OPT_DTMF_DURATION:
+            args->global.dtmf_duration_ms = atoi(optarg);
+            break;
+        case VU_OPT_DTMF_GAP:
+            args->global.dtmf_gap_ms = atoi(optarg);
+            break;
+        case VU_OPT_DTMF_INFO_TYPE:
+            args->global.dtmf_info_type = optarg;
+            break;
+        case VU_OPT_DETECT_INBAND:
+            args->global.detect_inband_dtmf = true;
+            break;
+        case VU_OPT_FOLLOW_REDIRECTS:
+            args->global.follow_redirects = true;
             break;
         case 'h':
             args->command = VU_CMD_HELP;
@@ -417,6 +460,7 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
             switch (opt) {
             case 'a': args->cmd.interactive.account_id = optarg; break;
             case 'S': args->cmd.interactive.system_bus = true; break;
+            case VU_OPT_BUS_NAME: args->cmd.interactive.bus_name = optarg; break;
             case 'h': vu_cli_print_command_help(VU_CMD_INTERACTIVE); exit(0);
             }
         }
@@ -441,6 +485,7 @@ vu_error_t vu_cli_parse(int argc, char **argv, vu_cli_args_t *args)
         while ((opt = getopt_long(cmd_argc, cmd_argv, "SUh", daemon_options, NULL)) != -1) {
             switch (opt) {
             case 'S': args->cmd.daemon.system_bus = true; break;
+            case VU_OPT_BUS_NAME: args->cmd.daemon.bus_name = optarg; break;
             case 'U': args->cmd.daemon.system_bus = false; break;
             case 'h': vu_cli_print_command_help(VU_CMD_DAEMON); exit(0);
             }

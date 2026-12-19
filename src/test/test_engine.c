@@ -88,13 +88,14 @@ static void on_incoming_call(int call_id, const char *from_uri, const char *to_u
     }
 }
 
-static void on_dtmf_digit(int call_id, char digit, int duration_ms)
+static void on_dtmf_digit(int call_id, char digit, int duration_ms,
+                          vu_dtmf_method_t method)
 {
     if (!g_engine) return;
 
     vu_call_t *call = vu_call_find_by_pjsua_id(&g_engine->call_mgr, call_id);
     if (call) {
-        vu_call_on_dtmf_digit(call, digit, duration_ms);
+        vu_call_on_dtmf_digit(call, digit, duration_ms, method);
     }
 }
 
@@ -154,11 +155,12 @@ static void eng_on_media_state(int call_id, int media_status)
     vu_event_bus_push(g_engine->bus, &e);
 }
 
-static void eng_on_dtmf(int call_id, char digit, int duration_ms)
+static void eng_on_dtmf(int call_id, char digit, int duration_ms,
+                        vu_dtmf_method_t method)
 {
     if (!g_engine) return;
     vu_call_t *call = vu_call_find_by_pjsua_id(&g_engine->call_mgr, call_id);
-    if (call) vu_call_on_dtmf_digit(call, digit, duration_ms);   /* keep buffer too */
+    if (call) vu_call_on_dtmf_digit(call, digit, duration_ms, method);   /* keep buffer too */
 
     if (!g_engine->bus) return;
     vu_event_t e;
@@ -337,7 +339,7 @@ static void run_steps(vu_test_engine_t *engine)
                                              def->caller.uri, st, NULL, &newc);
             if (e != VU_OK || !newc) {
                 ok = false;
-                snprintf(reason, sizeof(reason), "make_call failed: %s", vu_get_last_error());
+                snprintf(reason, sizeof(reason), "make_call failed: %s", vu_get_last_error()->message);
             } else {
                 engine->caller_call = newc;
                 ok = run_expectation(engine, st, newc->pjsua_id, overall_deadline,
@@ -381,7 +383,7 @@ static void run_steps(vu_test_engine_t *engine)
                                              def->caller.uri, st, target, NULL);
             if (e != VU_OK) {
                 ok = false;
-                snprintf(reason, sizeof(reason), "%s failed: %s", tname, vu_get_last_error());
+                snprintf(reason, sizeof(reason), "%s failed: %s", tname, vu_get_last_error()->message);
             }
         }
 

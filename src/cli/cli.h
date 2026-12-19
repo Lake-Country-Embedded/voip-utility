@@ -35,6 +35,12 @@ typedef struct vu_global_opts {
     bool quiet;
     int sip_port;               /* Local SIP listen port (0 = auto/config) */
     const char *codecs;         /* Codec filter, e.g. "PCMU/8000/1" (NULL = all) */
+    const char *dtmf_method;    /* rfc4733 | inband | info (NULL = rfc4733) */
+    int dtmf_duration_ms;       /* Per-digit duration (0 = default 100) */
+    int dtmf_gap_ms;            /* Gap between in-band digits (-1 = default) */
+    const char *dtmf_info_type; /* dtmf-relay | dtmf (NULL = dtmf-relay) */
+    bool detect_inband_dtmf;    /* Detect DTMF tones in received audio */
+    bool follow_redirects;      /* Follow 3xx redirects */
 } vu_global_opts_t;
 
 /* Register command options */
@@ -82,6 +88,7 @@ typedef struct vu_test_opts {
 typedef struct vu_interactive_opts {
     const char *account_id;     /* Default account to use */
     bool system_bus;            /* Connect to the daemon on the system bus */
+    const char *bus_name;       /* Daemon bus name (NULL = default) */
 } vu_interactive_opts_t;
 
 /* Analyze command options */
@@ -95,6 +102,7 @@ typedef struct vu_analyze_opts {
 /* Daemon command options */
 typedef struct vu_daemon_opts {
     bool system_bus;            /* Use the system bus (default: session/user bus) */
+    const char *bus_name;       /* Well-known name to own (NULL = default) */
 } vu_daemon_opts_t;
 
 /* Parsed CLI arguments */

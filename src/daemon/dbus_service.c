@@ -171,7 +171,8 @@ static void d_on_media_state(int call_id, int media_status)
     vu_event_bus_push(g_daemon.evbus, &e);
 }
 
-static void d_on_dtmf(int call_id, char digit, int duration_ms)
+static void d_on_dtmf(int call_id, char digit, int duration_ms,
+                      vu_dtmf_method_t method)
 {
     vu_event_t e;
     memset(&e, 0, sizeof(e));
@@ -180,6 +181,7 @@ static void d_on_dtmf(int call_id, char digit, int duration_ms)
     e.ts_ms = vu_time_now_ms();
     e.u.dtmf.digit = digit;
     e.u.dtmf.duration_ms = duration_ms;
+    e.u.dtmf.method = (int)method;
     vu_event_bus_push(g_daemon.evbus, &e);
 }
 
@@ -203,7 +205,9 @@ static void handle_event(vu_daemon_t *d, const vu_event_t *ev)
     case VU_EV_DTMF: {
         char digit[2] = { ev->u.dtmf.digit, '\0' };
         sd_bus_emit_signal(d->bus, VU_DBUS_PATH, VU_DBUS_IFACE, "DtmfReceived",
-                           "is", ev->call_id, digit);
+                           "issi", ev->call_id, digit,
+                           vu_dtmf_method_name((vu_dtmf_method_t)ev->u.dtmf.method),
+                           ev->u.dtmf.duration_ms);
         break;
     }
     case VU_EV_BEEP:
@@ -310,6 +314,26 @@ static int m_send_dtmf(sd_bus_message *m, void *userdata, sd_bus_error *e)
     return sd_bus_reply_method_return(m, "b", ok);
 }
 
+/* SendDtmfWith(call, digits, method, duration_ms): method "" and duration 0
+ * keep the defaults. */
+static int m_send_dtmf_with(sd_bus_message *m, void *userdata, sd_bus_error *e)
+{
+    vu_daemon_t *d = userdata;
+    int call_id = 0, duration_ms = 0;
+    const char *digits = NULL, *method = NULL;
+    int r = sd_bus_message_read(m, "issi", &call_id, &digits, &method, &duration_ms);
+    if (r < 0) return r;
+    vu_dtmf_opts_t opts = vu_dtmf_default_opts();
+    if (method && *method && !vu_dtmf_method_parse(method, &opts.method)) {
+        return sd_bus_error_setf(e, SD_BUS_ERROR_INVALID_ARGS,
+                                 "unknown DTMF method '%s'", method);
+    }
+    if (duration_ms > 0) opts.duration_ms = duration_ms;
+    vu_call_t *c = vu_call_find_by_pjsua_id(&d->call_mgr, call_id);
+    bool ok = c && vu_dtmf_send(c, digits, &opts) == VU_OK;
+    return sd_bus_reply_method_return(m, "b", ok);
+}
+
 static int m_play_file(sd_bus_message *m, void *userdata, sd_bus_error *e)
 {
     (void)e;
@@ -404,6 +428,7 @@ static const sd_bus_vtable manager_vtable[] = {
     SD_BUS_METHOD("Answer",          "ii", "b", m_answer,           SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("Hangup",          "ii", "b", m_hangup,           SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("SendDtmf",        "is", "b", m_send_dtmf,        SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("SendDtmfWith",    "issi", "b", m_send_dtmf_with, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("PlayFile",        "is", "b", m_play_file,        SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("StartRecord",     "is", "b", m_start_record,     SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("StopRecord",      "i",  "b", m_stop_record,      SD_BUS_VTABLE_UNPRIVILEGED),
@@ -412,7 +437,7 @@ static const sd_bus_vtable manager_vtable[] = {
     SD_BUS_METHOD("GetSipPort",      "",   "q", m_get_sip_port,     SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL("CallStateChanged", "is",  0),
     SD_BUS_SIGNAL("IncomingCall",     "iss", 0),
-    SD_BUS_SIGNAL("DtmfReceived",     "is",  0),
+    SD_BUS_SIGNAL("DtmfReceived",     "issi", 0),
     SD_BUS_SIGNAL("BeepDetected",     "iddd", 0),
     SD_BUS_SIGNAL("MediaLevel",       "idb", 0),
     SD_BUS_SIGNAL("CallEnded",        "ii",  0),
@@ -429,8 +454,20 @@ static int on_signal(sd_event_source *s, const struct signalfd_siginfo *si, void
 /* ---------------------------------------------------------------- lifecycle */
 
 vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
-                         uint16_t sip_port, const char *codecs)
+                         const char *bus_name, uint16_t sip_port,
+                         const char *codecs)
 {
+    if (!bus_name || !*bus_name) bus_name = VU_DBUS_NAME;
+
+    /* SIGINT/SIGTERM go to the event loop. Block them before the UA starts its
+     * threads so every thread inherits the mask; otherwise the kernel hands the
+     * signal to a worker thread and the loop never sees it. */
+    sigset_t ss;
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGINT);
+    sigaddset(&ss, SIGTERM);
+    sigprocmask(SIG_BLOCK, &ss, NULL);
+
     memset(&g_daemon, 0, sizeof(g_daemon));
     g_daemon.config = config;
 
@@ -487,10 +524,10 @@ vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
                                  manager_vtable, &g_daemon);
     if (r < 0) { result = VU_ERR_IO; goto cleanup; }
 
-    r = sd_bus_request_name(g_daemon.bus, VU_DBUS_NAME, 0);
+    r = sd_bus_request_name(g_daemon.bus, bus_name, 0);
     if (r < 0) {
         VU_LOG_ERROR("Daemon: failed to acquire name %s: %s (already running?)",
-                     VU_DBUS_NAME, strerror(-r));
+                     bus_name, strerror(-r));
         result = VU_ERR_BUSY;
         goto cleanup;
     }
@@ -506,17 +543,11 @@ vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
                         EPOLLIN, on_evbus_readable, &g_daemon);
     if (r < 0) { result = VU_ERR_IO; goto cleanup; }
 
-    /* Handle SIGINT/SIGTERM via the loop (block first, as sd-event requires). */
-    sigset_t ss;
-    sigemptyset(&ss);
-    sigaddset(&ss, SIGINT);
-    sigaddset(&ss, SIGTERM);
-    sigprocmask(SIG_BLOCK, &ss, NULL);
     sd_event_add_signal(g_daemon.event, NULL, SIGINT, on_signal, &g_daemon);
     sd_event_add_signal(g_daemon.event, NULL, SIGTERM, on_signal, &g_daemon);
 
     VU_LOG_INFO("Daemon: ready on %s (%s bus). Ctrl+C to stop.",
-                VU_DBUS_NAME, system_bus ? "system" : "session");
+                bus_name, system_bus ? "system" : "session");
 
     r = sd_event_loop(g_daemon.event);
     if (r < 0) {

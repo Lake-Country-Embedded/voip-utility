@@ -8,6 +8,7 @@
 
 #include "util/error.h"
 #include "core/account.h"
+#include "core/dtmf_types.h"
 #include <stdbool.h>
 #include <pjsua-lib/pjsua.h>
 
@@ -71,6 +72,12 @@ typedef struct vu_call {
     /* DTMF reception buffer */
     char dtmf_buffer[VU_MAX_DTMF_DIGITS + 1];
     int dtmf_count;                  /* Number of digits received */
+    vu_dtmf_method_t dtmf_methods[VU_MAX_DTMF_DIGITS];   /* how each arrived */
+    int dtmf_durations[VU_MAX_DTMF_DIGITS];
+    bool dtmf_open;                  /* last digit's duration still unknown */
+    void *dtmf_media;                /* in-band generator/detector */
+
+    char redirected_to[VU_MAX_URI_LEN];  /* last 3xx target followed */
 } vu_call_t;
 
 /* Call manager */
@@ -183,7 +190,14 @@ vu_call_t *vu_call_on_incoming(vu_call_manager_t *mgr, pjsua_call_id call_id,
 /*
  * Handle received DTMF digit
  */
-void vu_call_on_dtmf_digit(vu_call_t *call, char digit, int duration_ms);
+void vu_call_on_dtmf_digit(vu_call_t *call, char digit, int duration_ms,
+                           vu_dtmf_method_t method);
+
+/*
+ * Set the duration of the last received digit when it is `digit` and its
+ * duration was not yet known (RFC 4733 end of event). Returns true if it was.
+ */
+bool vu_call_close_dtmf(vu_call_t *call, char digit, int duration_ms);
 
 /*
  * Get received DTMF digits

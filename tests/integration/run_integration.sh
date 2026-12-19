@@ -179,8 +179,46 @@ scn_codec() {
                         || fail "P2P incompatible codecs (negative)" "negotiated '$P2P_CODEC'"
 }
 
+scn_dtmf_methods() {
+    log "== DTMF methods (peer-to-peer, no PBX) =="
+    gen_p2p_configs
+    local want_rtp="1:rfc4733 5:rfc4733 9:rfc4733 #:rfc4733"
+    local want_info="1:info 5:info 9:info #:info"
+    local want_tone="1:inband 5:inband 9:inband #:inband"
+    # positive: each method arrives, tagged with the method it used
+    p2p_dtmf "--dtmf-method rfc4733" "" "159#"
+    [ "$P2P_DTMF" = "$want_rtp" ] && pass "RFC 4733 digits received (positive)" \
+                                  || fail "RFC 4733 digits (positive)" "got '$P2P_DTMF'"
+    p2p_dtmf "--dtmf-method info" "" "159#"
+    [ "$P2P_DTMF" = "$want_info" ] && pass "SIP INFO digits received (positive)" \
+                                   || fail "SIP INFO digits (positive)" "got '$P2P_DTMF'"
+    p2p_dtmf "--dtmf-method info --dtmf-info-type dtmf" "" "159#"
+    [ "$P2P_DTMF" = "$want_info" ] && pass "SIP INFO application/dtmf received (positive)" \
+                                   || fail "SIP INFO application/dtmf (positive)" "got '$P2P_DTMF'"
+    p2p_dtmf "--dtmf-method rfc4733" "" "1R2"
+    [ "$P2P_DTMF" = "1:rfc4733 R:rfc4733 2:rfc4733" ] && pass "RFC 4733 hook flash received (positive)" \
+                                                     || fail "RFC 4733 hook flash (positive)" "got '$P2P_DTMF'"
+    p2p_dtmf "--dtmf-method info" "" "1R2"
+    [ "$P2P_DTMF" = "1:info R:info 2:info" ] && pass "SIP INFO hook flash received (positive)" \
+                                             || fail "SIP INFO hook flash (positive)" "got '$P2P_DTMF'"
+    local codec
+    for codec in PCMU/8000/1 G722/16000/1 opus/48000/2; do
+        p2p_dtmf "--codecs $codec --dtmf-method inband" "--codecs $codec --detect-inband-dtmf" "159#"
+        [ "$P2P_DTMF" = "$want_tone" ] && pass "in-band digits detected over ${codec%%/*} (positive)" \
+                                       || fail "in-band over ${codec%%/*} (positive)" "got '$P2P_DTMF'"
+    done
+    # negative: tones are not reported unless detection is on
+    p2p_dtmf "--dtmf-method inband" "" "159#"
+    [ -z "$P2P_DTMF" ] && pass "in-band tones ignored without detection (negative)" \
+                       || fail "in-band without detection (negative)" "got '$P2P_DTMF'"
+    # negative: out-of-band digits are not double-reported by the tone detector
+    p2p_dtmf "--dtmf-method rfc4733" "--detect-inband-dtmf" "159#"
+    [ "$P2P_DTMF" = "$want_rtp" ] && pass "RFC 4733 not double-counted by detector (negative)" \
+                                  || fail "RFC 4733 with detector (negative)" "got '$P2P_DTMF'"
+}
+
 # ------------------------------------------------------------------ main
-ALL=(register connect daemon_makecall dtmf beep stepvocab codec)
+ALL=(register connect daemon_makecall dtmf beep stepvocab codec dtmf_methods)
 
 cd "$PROJECT_DIR"    # so relative audio paths (test_audio/*) resolve
 gen_configs

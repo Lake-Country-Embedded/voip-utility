@@ -57,16 +57,25 @@ vu_error_t vu_action_execute(vu_call_manager_t *mgr, vu_account_t *caller,
     case VU_STEP_SEND_DTMF: {
         if (!target) { VU_SET_ERROR(VU_ERR_CALL_NOT_ACTIVE, "no call for dtmf"); return VU_ERR_CALL_NOT_ACTIVE; }
         if (step->str[0] == '\0') return VU_OK;
+        vu_dtmf_opts_t opts = vu_dtmf_default_opts();
+        if (step->dtmf_method[0] &&
+            !vu_dtmf_method_parse(step->dtmf_method, &opts.method)) {
+            VU_SET_ERROR(VU_ERR_INVALID_ARG, "unknown DTMF method '%s'", step->dtmf_method);
+            return VU_ERR_INVALID_ARG;
+        }
+        if (step->dtmf_duration_ms > 0) opts.duration_ms = step->dtmf_duration_ms;
         if (step->inter_digit_ms > 0) {
             /* Send digit by digit with a gap so IVRs register each tone. */
             for (const char *p = step->str; *p; p++) {
-                vu_error_t e = vu_dtmf_send_digit(target, *p, NULL);
+                vu_error_t e = vu_dtmf_send_digit(target, *p, &opts);
                 if (e != VU_OK) return e;
-                vu_sleep_ms((uint64_t)step->inter_digit_ms);
+                vu_sleep_ms((uint64_t)(opts.method == VU_DTMF_INBAND
+                                       ? opts.duration_ms + step->inter_digit_ms
+                                       : step->inter_digit_ms));
             }
             return VU_OK;
         }
-        return vu_dtmf_send(target, step->str, NULL);
+        return vu_dtmf_send(target, step->str, &opts);
     }
 
     case VU_STEP_PLAY_AUDIO:

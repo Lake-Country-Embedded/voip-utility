@@ -161,6 +161,7 @@ src_core = files(
   'src/core/call.c',
   'src/core/media.c',
   'src/core/dtmf.c',
+  'src/core/dtmf_media.c',
   'src/core/event_bus.c',
   'src/core/media_tap.c',
 )
@@ -168,6 +169,7 @@ src_core = files(
 src_audio = files(
   'src/audio/analyzer.c',
   'src/audio/beep_detector.c',
+  'src/audio/dtmf_detector.c',
   'src/audio/audio_port.c',
 )
 

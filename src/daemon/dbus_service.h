@@ -18,9 +18,12 @@
 
 /*
  * Run the control daemon until SIGINT/SIGTERM. system_bus selects the system
- * bus; otherwise the user/session bus is used. Returns VU_OK on clean exit.
+ * bus; otherwise the user/session bus is used. bus_name is the well-known
+ * name to own (NULL = VU_DBUS_NAME), so several daemons can share a bus.
+ * Returns VU_OK on clean exit.
  */
 vu_error_t vu_daemon_run(const vu_config_t *config, bool system_bus,
-                         uint16_t sip_port, const char *codecs);
+                         const char *bus_name, uint16_t sip_port,
+                         const char *codecs);
 
 #endif /* VU_DBUS_SERVICE_H */

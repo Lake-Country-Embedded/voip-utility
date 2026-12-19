@@ -34,6 +34,14 @@ class CommandResult:
         return [e for e in self.events if e.get("type") == event_type]
 
     @property
+    def dtmf_events(self) -> List[Dict[str, Any]]:
+        """Received digits from the summary, in order: ``{"digit", "method",
+        "duration_ms"}`` with method rfc4733, inband or info and duration -1
+        when unknown."""
+        summary = self.summary or {}
+        return list(summary.get("dtmf_events") or [])
+
+    @property
     def summary(self) -> Optional[Dict[str, Any]]:
         """The command's final structured result event (from ``-j``), if any.
 

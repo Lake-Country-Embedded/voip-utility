@@ -91,3 +91,31 @@ def test_get_sip_port(fake_binary, monkeypatch):
     monkeypatch.setattr(d, "_call", lambda *a, **k: seen.append(a) or [5099])
     assert d.get_sip_port() == 5099
     assert seen == [("GetSipPort",)]
+
+
+def test_lists_name_matches_whole_column():
+    from voip_utility.daemon import _lists_name
+    out = ("NAME PID PROCESS\n"
+           "com.lce.VoipUtility.t2 10 voip-utility\n")
+    assert _lists_name(out, "com.lce.VoipUtility.t2")
+    assert not _lists_name(out, "com.lce.VoipUtility")
+
+
+def test_custom_bus_name_used_for_calls(fake_binary, monkeypatch):
+    cfg = VoipConfig(accounts=[SipAccount(id="a", username="1", server="s", register=False)])
+    d = VoipDaemon(cfg, binary_path=fake_binary, bus_name="com.lce.VoipUtility.x")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        class P:
+            returncode = 0
+            stdout = '{"type":"b","data":[true]}'
+            stderr = ""
+        return P()
+
+    monkeypatch.setattr("voip_utility.daemon.subprocess.run", fake_run)
+    assert d.send_dtmf(0, "12", method="inband", duration_ms=80)
+    cmd = seen["cmd"]
+    assert "com.lce.VoipUtility.x" in cmd
+    assert cmd[cmd.index("SendDtmfWith") + 1:] == ["issi", "0", "12", "inband", "80"]

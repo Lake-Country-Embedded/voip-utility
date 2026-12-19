@@ -8,6 +8,8 @@
 #include "util/log.h"
 #include "util/error.h"
 #include "util/json_output.h"
+#include "core/dtmf.h"
+#include "core/sip_ua.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
@@ -21,6 +23,30 @@ static void signal_handler(int sig)
 {
     (void)sig;
     g_running = 0;
+}
+
+/* DTMF and redirect options apply process-wide, to every command. */
+static int apply_signaling_options(const vu_global_opts_t *g)
+{
+    vu_dtmf_opts_t d = vu_dtmf_default_opts();
+    if (g->dtmf_method && !vu_dtmf_method_parse(g->dtmf_method, &d.method)) {
+        VU_LOG_ERROR("Unknown --dtmf-method '%s' (rfc4733, inband, info)", g->dtmf_method);
+        return 1;
+    }
+    if (g->dtmf_info_type && !vu_dtmf_info_type_parse(g->dtmf_info_type, &d.info_type)) {
+        VU_LOG_ERROR("Unknown --dtmf-info-type '%s' (dtmf-relay, dtmf)", g->dtmf_info_type);
+        return 1;
+    }
+    if (g->dtmf_duration_ms < 0 || g->dtmf_duration_ms > 10000) {
+        VU_LOG_ERROR("--dtmf-duration must be 1..10000 ms");
+        return 1;
+    }
+    if (g->dtmf_duration_ms > 0) d.duration_ms = g->dtmf_duration_ms;
+    if (g->dtmf_gap_ms >= 0) d.gap_ms = g->dtmf_gap_ms;
+    vu_dtmf_set_defaults(&d);
+    vu_dtmf_set_inband_detect(g->detect_inband_dtmf);
+    vu_ua_set_follow_redirects(g->follow_redirects);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -90,6 +116,10 @@ int main(int argc, char **argv)
     /* Override config log level if set via CLI */
     if (!args.global.log_level && !args.global.verbose && !args.global.quiet) {
         vu_log_set_level(vu_log_level_from_string(config.log_level));
+    }
+
+    if (apply_signaling_options(&args.global) != 0) {
+        return 1;
     }
 
     /* Setup signal handlers */

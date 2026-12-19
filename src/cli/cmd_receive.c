@@ -55,13 +55,14 @@ static void on_incoming_call(int call_id, const char *from_uri, const char *to_u
     }
 }
 
-static void on_dtmf_digit(int call_id, char digit, int duration_ms)
+static void on_dtmf_digit(int call_id, char digit, int duration_ms,
+                          vu_dtmf_method_t method)
 {
     if (!g_call_mgr) return;
 
     vu_call_t *call = vu_call_find_by_pjsua_id(g_call_mgr, call_id);
     if (call) {
-        vu_call_on_dtmf_digit(call, digit, duration_ms);
+        vu_call_on_dtmf_digit(call, digit, duration_ms, method);
     }
 }
 

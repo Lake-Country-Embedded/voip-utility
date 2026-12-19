@@ -144,8 +144,28 @@ p2p_call() {
     P2P_CODEC=$(grep -oE 'negotiated codec: [^ ]+' "$WORK/p2p_caller.log" | head -1 | sed 's/negotiated codec: //')
 }
 
-# Concatenate DtmfReceived digit payloads from a monitor log.
+# Concatenate DtmfReceived digit payloads (the first string of each signal).
 dtmf_digits() {
-    grep -A5 'Member=DtmfReceived' "$1" 2>/dev/null \
-        | grep -oE 'STRING "[^"]*"' | sed 's/STRING "//; s/"$//' | tr -d '\n'
+    awk '/Member=DtmfReceived/ { want = 1; next }
+         want && match($0, /STRING "[^"]*"/) {
+             printf "%s", substr($0, RSTART + 8, RLENGTH - 9); want = 0 }' "$1" 2>/dev/null
+}
+
+# p2p_dtmf <callee_flags> <caller_flags> <digits> ; the callee sends <digits> after
+# answering. Sets P2P_EXIT and P2P_DTMF to "digit:method ..." the caller received.
+P2P_DTMF=""
+p2p_dtmf() {
+    # shellcheck disable=SC2086
+    "$BIN" -c "$WORK/p2p_b.json" --sip-port "$P2P_PORT_B" $1 \
+        receive -a pb --auto-answer -d "$3" --hangup-after 8 >"$WORK/p2p_callee.log" 2>&1 &
+    local cpid=$!; BG_PIDS+=("$cpid")
+    sleep 2
+    # shellcheck disable=SC2086
+    "$BIN" -c "$WORK/p2p_a.json" --sip-port "$P2P_PORT_A" -j $2 \
+        call -a pa -u "sip:pb@127.0.0.1:$P2P_PORT_B" --hangup-after 5 -t 10 \
+        >"$WORK/p2p_caller.log" 2>&1
+    P2P_EXIT=$?
+    kill_pid "$cpid"; sleep 1
+    P2P_DTMF=$(grep '"call_result"' "$WORK/p2p_caller.log" | tail -1 \
+        | jq -r '[.dtmf_events[]? | "\(.digit):\(.method)"] | join(" ")')
 }

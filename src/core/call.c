@@ -6,6 +6,8 @@
 #include "core/call.h"
 #include "core/sip_ua.h"
 #include "core/media.h"
+#include "core/dtmf.h"
+#include "core/dtmf_media.h"
 #include "util/log.h"
 #include "util/error.h"
 #include "util/time_util.h"
@@ -354,6 +356,9 @@ struct cJSON *vu_call_to_json_result(const vu_call_t *call, int call_id,
         if (call->account_id[0]) {
             cJSON_AddStringToObject(s, "account", call->account_id);
         }
+        if (call->redirected_to[0]) {
+            cJSON_AddStringToObject(s, "redirected_to", call->redirected_to);
+        }
         if (connected) {
             cJSON_AddNumberToObject(s, "connect_time_sec",
                 (double)(call->connect_time_ms - call->start_time_ms) / 1000.0);
@@ -371,6 +376,18 @@ struct cJSON *vu_call_to_json_result(const vu_call_t *call, int call_id,
         const char *rx = vu_call_get_dtmf_digits(call);
         if (rx && rx[0]) {
             cJSON_AddStringToObject(s, "dtmf_received", rx);
+            cJSON *events = cJSON_AddArrayToObject(s, "dtmf_events");
+            pthread_mutex_lock(&g_dtmf_lock);
+            for (int i = 0; events && i < call->dtmf_count; i++) {
+                cJSON *ev = cJSON_CreateObject();
+                char d[2] = { call->dtmf_buffer[i], '\0' };
+                cJSON_AddStringToObject(ev, "digit", d);
+                cJSON_AddStringToObject(ev, "method",
+                                        vu_dtmf_method_name(call->dtmf_methods[i]));
+                cJSON_AddNumberToObject(ev, "duration_ms", call->dtmf_durations[i]);
+                cJSON_AddItemToArray(events, ev);
+            }
+            pthread_mutex_unlock(&g_dtmf_lock);
         }
     } else {
         cJSON_AddBoolToObject(s, "connected", false);
@@ -416,6 +433,7 @@ void vu_call_on_state_change(vu_call_t *call, pjsua_call_info *ci)
         vu_media_stop_recording(call);
         vu_media_stop_playback(call, -1);
         vu_media_stop_tap(call);
+        vu_dtmf_media_detach(call);
         call->state = VU_CALL_STATE_DISCONNECTED;
         call->end_time_ms = vu_time_now_ms();
         call->pjsua_id = PJSUA_INVALID_ID;
@@ -503,21 +521,40 @@ vu_call_t *vu_call_on_incoming(vu_call_manager_t *mgr, pjsua_call_id call_id,
     return call;
 }
 
-void vu_call_on_dtmf_digit(vu_call_t *call, char digit, int duration_ms)
+void vu_call_on_dtmf_digit(vu_call_t *call, char digit, int duration_ms,
+                           vu_dtmf_method_t method)
 {
     if (!call) return;
 
-    VU_LOG_INFO("Received DTMF digit '%c' (duration=%dms) on call %d",
-                digit, duration_ms, call->pjsua_id);
+    VU_LOG_INFO("Received DTMF digit '%c' (duration=%dms, method=%s) on call %d",
+                digit, duration_ms, vu_dtmf_method_name(method), call->pjsua_id);
 
     pthread_mutex_lock(&g_dtmf_lock);
     if (call->dtmf_count < VU_MAX_DTMF_DIGITS) {
+        call->dtmf_methods[call->dtmf_count] = method;
+        call->dtmf_durations[call->dtmf_count] = duration_ms;
+        call->dtmf_open = duration_ms < 0;
         call->dtmf_buffer[call->dtmf_count++] = digit;
         call->dtmf_buffer[call->dtmf_count] = '\0';
     } else {
         VU_LOG_WARN("DTMF buffer full, discarding digit '%c'", digit);
     }
     pthread_mutex_unlock(&g_dtmf_lock);
+}
+
+bool vu_call_close_dtmf(vu_call_t *call, char digit, int duration_ms)
+{
+    if (!call) return false;
+    bool closed = false;
+    pthread_mutex_lock(&g_dtmf_lock);
+    int last = call->dtmf_count - 1;
+    if (call->dtmf_open && last >= 0 && call->dtmf_buffer[last] == digit) {
+        call->dtmf_durations[last] = duration_ms;
+        call->dtmf_open = false;
+        closed = true;
+    }
+    pthread_mutex_unlock(&g_dtmf_lock);
+    return closed;
 }
 
 const char *vu_call_get_dtmf_digits(const vu_call_t *call)

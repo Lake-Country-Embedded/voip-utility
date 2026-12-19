@@ -188,3 +188,30 @@ def test_parse_analysis_stats_report():
     a = _parse_analysis("long_tone.wav", out)
     assert a.peak_db == -24.1
     assert a.avg_freq_hz == 1000.0
+
+
+def test_signaling_flags(config, fake_binary):
+    client = VoipClient(config, binary_path=fake_binary, dtmf_method="info",
+                        dtmf_duration_ms=250, dtmf_info_type="dtmf",
+                        detect_inband_dtmf=True, follow_redirects=True)
+    argv, _ = client.build_argv(["call", "-a", "alice", "-u", "sip:2@pbx"])
+    head = argv[:argv.index("call")]
+    for flag in ("--detect-inband-dtmf", "--follow-redirects"):
+        assert flag in head
+    assert head[head.index("--dtmf-method") + 1] == "info"
+    assert head[head.index("--dtmf-duration") + 1] == "250"
+    assert head[head.index("--dtmf-info-type") + 1] == "dtmf"
+
+
+def test_signaling_rejects_unknown_method(config, fake_binary):
+    with pytest.raises(ValueError):
+        VoipClient(config, binary_path=fake_binary, dtmf_method="rfc2833x")
+
+
+def test_command_result_dtmf_events():
+    from voip_utility.results import CommandResult
+    events = [{"digit": "1", "method": "inband", "duration_ms": 120}]
+    r = CommandResult(command="call", ok=True, returncode=0,
+                      events=[{"type": "call_result", "dtmf_events": events}])
+    assert r.dtmf_events == events
+    assert CommandResult(command="call", ok=True, returncode=0).dtmf_events == []

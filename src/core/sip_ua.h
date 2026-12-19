@@ -8,6 +8,7 @@
 
 #include "util/error.h"
 #include "config/config.h"
+#include "core/dtmf_types.h"
 #include <stdbool.h>
 #include <pjsua-lib/pjsua.h>
 
@@ -29,7 +30,8 @@ typedef void (*vu_ua_on_reg_state_cb)(const char *account_id, int code, const ch
 typedef void (*vu_ua_on_incoming_call_cb)(int call_id, const char *from_uri, const char *to_uri);
 typedef void (*vu_ua_on_call_state_cb)(int call_id, int state, int code, const char *reason);
 typedef void (*vu_ua_on_call_media_state_cb)(int call_id, int media_state);
-typedef void (*vu_ua_on_dtmf_digit_cb)(int call_id, char digit, int duration_ms);
+typedef void (*vu_ua_on_dtmf_digit_cb)(int call_id, char digit, int duration_ms,
+                                       vu_dtmf_method_t method);
 
 /* UA callbacks */
 typedef struct vu_ua_callbacks {
@@ -55,6 +57,19 @@ typedef struct vu_ua_config {
     char tls_key_file[512];         /* Client private key file */
     bool tls_verify_server;         /* Verify server certificate */
 } vu_ua_config_t;
+
+/*
+ * Follow 3xx redirects (re-INVITE the Contact target) instead of ending the
+ * call with the 3xx status. Off by default. May be set before vu_ua_init().
+ */
+void vu_ua_set_follow_redirects(bool follow);
+
+/*
+ * Deliver a DTMF digit to the registered callback, as if signalled. Used by
+ * the in-band detector.
+ */
+void vu_ua_dispatch_dtmf(int call_id, char digit, int duration_ms,
+                         vu_dtmf_method_t method);
 
 /*
  * Get default UA configuration

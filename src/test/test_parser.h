@@ -99,6 +99,10 @@ typedef struct vu_step {
     double tolerance_hz;
     double min_level_db;
     double wait_sec;
+
+    /* send_dtmf: "rfc4733" | "inband" | "info" ("" = the run's default) */
+    char dtmf_method[16];
+    int dtmf_duration_ms;       /* 0 = the run's default */
 } vu_step_t;
 
 /* Complete test definition */

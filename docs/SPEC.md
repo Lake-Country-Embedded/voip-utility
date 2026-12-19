@@ -143,6 +143,12 @@ by grep):
 | `-q` | `--quiet` | — | false | Forces log level ERROR |
 | — | `--sip-port` | int | 0 (auto) | **UDP transport only** — see §12 |
 | — | `--codecs` | csv | null (all) | e.g. `opus/48000/2,PCMU/8000/1`; `call`/`receive`/`test`/`daemon` |
+|  | `--dtmf-method` | string | `rfc4733` | `rfc4733`\|`inband`\|`info` (aliases `rfc2833`, `rtp`, `audio`, `sip_info`) |
+|  | `--dtmf-duration` | int ms | 100 | 1..10000 |
+|  | `--dtmf-gap` | int ms | 100 | silence between in-band digits |
+|  | `--dtmf-info-type` | string | `dtmf-relay` | `dtmf-relay`\|`dtmf` |
+|  | `--detect-inband-dtmf` |  | false | run the in-band detector on received audio |
+|  | `--follow-redirects` |  | false | accept 3xx and re-target (`PJSIP_REDIRECT_ACCEPT_REPLACE`) |
 | `-h` | `--help` | — | — | |
 | `-V` | `--version` | — | — | |
 
@@ -316,7 +322,7 @@ outside `config.c` reads these; `analyze` hardcodes 8000 Hz instead.
 
 Singleton `g_ua`. Init (`sip_ua.c:52-210`): `pjsua_create` → configure → wire callbacks
 (`on_reg_state`, `on_incoming_call`, `on_call_state`, `on_call_media_state`,
-`on_dtmf_digit2`) → `pjsua_init` → create transports → optional null sound device →
+`on_dtmf_event`) → `pjsua_init` → create transports → optional null sound device →
 `pjsua_start`.
 
 Hardcoded media config (`sip_ua.c:94-97`): **clock rate 16000**, snd clock 16000, **VAD
@@ -388,10 +394,25 @@ layer, not core. Hangup sends a caller-supplied SIP code.
 
 ### 5.6 DTMF (`dtmf.c`)
 
-Methods: RFC2833 (default), SIP INFO, INBAND. Send uses `pjsua_call_send_dtmf` with the
-whole digit string in one call. **INBAND is not implemented** (returns invalid-arg).
-`gap_ms` option is stored but never applied. Receive: `on_dtmf_digit2` → app callback →
-`vu_call_on_dtmf_digit` appends to a 64-char per-call buffer.
+Methods: RFC 4733 (default), in-band, SIP INFO, chosen per process by
+`--dtmf-method` and per send by the `send_dtmf` step `method` or `SendDtmfWith`.
+
+- RFC 4733: `pjsua_call_send_dtmf` with the whole digit string.
+- In-band (`dtmf_media.c`): a per-call `pjmedia_tonegen` port on the conference
+  bridge, connected to the call's slot; `gap_ms` is the silence between digits.
+- SIP INFO: one INFO per digit, `application/dtmf-relay` (`Signal=`/`Duration=`)
+  or `application/dtmf`.
+- `R` is hook flash (event 16, `Signal=16`); rejected for in-band.
+
+Receive: `on_dtmf_event` reports RFC 4733 digits at event start and fills in the
+duration from the end event. SIP INFO (both body types) is parsed in
+`on_call_tsx_state` rather than by pjsua, which reads only the first character
+of `Signal` and ignores `application/dtmf`. With `--detect-inband-dtmf`
+a detector port (`audio/dtmf_detector.c`: Goertzel, 25.6 ms window, 12.8 ms hop,
+twist <= 8 dB, each tone 6 dB above the rest of its group, -36 dBFS floor, two
+agreeing windows to start, two misses to end) is attached when media goes active.
+All three feed `vu_call_on_dtmf_digit`, which keeps the digit, method and duration
+per call (64 digits).
 
 Matching (`vu_call_wait_dtmf`, `call.c:426-462`): **`strstr` substring** match on the
 accumulated buffer (buffer is never auto-cleared, so stale digits can satisfy a later
@@ -501,7 +522,7 @@ Role (`caller`/`receiver`): `account` (`""`), `uri` (caller-only; the dialed tar
 | Action (aliases) | Params | Behavior |
 |---|---|---|
 | `wait` | `seconds` (1.0) | Poll-sleep |
-| `send_dtmf` | `digits` (`""`), `timeout` (unused) | `vu_dtmf_send` |
+| `send_dtmf` | `digits` (`""`), `timeout` (unused), `method`, `duration_ms` | `vu_dtmf_send` |
 | `expect_dtmf` | `pattern` (`""`), `timeout` (unused) | **No-op at exec**; checked post-call |
 | `play_audio`/`play` | `file`, `loop` | `vu_media_play_file` |
 | `record_audio`/`record` | `file` | `vu_media_start_recording` |
@@ -571,8 +592,8 @@ enforcing tiers by extension range, and is not wired into the main runner.
 | SIP register (UDP/TCP/TLS) | ✅ Works |
 | Outbound call | ✅ Works |
 | Inbound / auto-answer | ✅ Works (answer logic is in app layer, not core) |
-| DTMF send (RFC2833 / SIP INFO) | ✅ Works |
-| DTMF inband | ❌ Not implemented (returns error) |
+| DTMF send (RFC 4733 / in-band / SIP INFO) | ✅ Works |
+| DTMF in-band detection | ✅ Works (`--detect-inband-dtmf`) |
 | DTMF receive / buffer / match | ✅ Works (substring in core, prefix in test engine) |
 | Audio playback into call | ✅ Works (via `core/media.c`; `audio/player.c` is a dead stub) |
 | Audio recording (remote→local) | ✅ Works |

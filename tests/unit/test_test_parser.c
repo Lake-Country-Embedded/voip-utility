@@ -116,7 +116,8 @@ void test_steps_schema(void)
         "    {\"action\":\"expect_state\",\"state\":\"connected\",\"max_ms\":3000},"
         "    {\"action\":\"play_audio\",\"role\":\"receiver\",\"file\":\"b.wav\"},"
         "    {\"action\":\"expect_beep\",\"count\":3,\"frequency\":1000,\"tolerance\":150,\"cadence_ms\":1000},"
-        "    {\"action\":\"send_dtmf\",\"digits\":\"12\",\"inter_digit_ms\":200},"
+        "    {\"action\":\"send_dtmf\",\"digits\":\"12\",\"inter_digit_ms\":200,"
+        "     \"method\":\"info\",\"duration_ms\":250},"
         "    {\"action\":\"expect_hangup\",\"min_ms\":1000,\"max_ms\":9000} ] }";
     vu_test_definition_t *def = parse_json(json);
     TEST_ASSERT_NOT_NULL(def);
@@ -143,6 +144,8 @@ void test_steps_schema(void)
     TEST_ASSERT_EQUAL_INT(VU_STEP_SEND_DTMF, def->steps[4].type);
     TEST_ASSERT_EQUAL_STRING("12", def->steps[4].str);
     TEST_ASSERT_EQUAL_INT(200, def->steps[4].inter_digit_ms);
+    TEST_ASSERT_EQUAL_STRING("info", def->steps[4].dtmf_method);
+    TEST_ASSERT_EQUAL_INT(250, def->steps[4].dtmf_duration_ms);
 
     TEST_ASSERT_EQUAL_INT(VU_STEP_EXPECT_HANGUP, def->steps[5].type);
     TEST_ASSERT_EQUAL_INT(1000, def->steps[5].min_ms);

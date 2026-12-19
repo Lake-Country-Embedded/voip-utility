@@ -52,6 +52,38 @@ def find_binary(binary_path: Optional[PathLike] = None) -> Path:
     )
 
 
+DTMF_METHODS = ("rfc4733", "inband", "info")
+
+
+def signaling_args(
+    dtmf_method: Optional[str] = None,
+    dtmf_duration_ms: Optional[int] = None,
+    dtmf_gap_ms: Optional[int] = None,
+    dtmf_info_type: Optional[str] = None,
+    detect_inband_dtmf: bool = False,
+    follow_redirects: bool = False,
+) -> List[str]:
+    """Global CLI flags for DTMF sending/detection and redirect handling."""
+    args: List[str] = []
+    if dtmf_method:
+        if dtmf_method not in DTMF_METHODS:
+            raise ValueError(f"dtmf_method must be one of {DTMF_METHODS}, got {dtmf_method!r}")
+        args += ["--dtmf-method", dtmf_method]
+    if dtmf_duration_ms:
+        args += ["--dtmf-duration", str(int(dtmf_duration_ms))]
+    if dtmf_gap_ms is not None:
+        args += ["--dtmf-gap", str(int(dtmf_gap_ms))]
+    if dtmf_info_type:
+        if dtmf_info_type not in ("dtmf-relay", "dtmf"):
+            raise ValueError(f"dtmf_info_type must be 'dtmf-relay' or 'dtmf', got {dtmf_info_type!r}")
+        args += ["--dtmf-info-type", dtmf_info_type]
+    if detect_inband_dtmf:
+        args.append("--detect-inband-dtmf")
+    if follow_redirects:
+        args.append("--follow-redirects")
+    return args
+
+
 def _parse_jsonl(text: str) -> List[Dict[str, Any]]:
     events: List[Dict[str, Any]] = []
     for line in text.splitlines():
@@ -134,6 +166,12 @@ class VoipClient:
         sip_port: Optional[int] = None,
         codecs: Optional[str] = None,
         log_level: Optional[str] = None,
+        dtmf_method: Optional[str] = None,
+        dtmf_duration_ms: Optional[int] = None,
+        dtmf_gap_ms: Optional[int] = None,
+        dtmf_info_type: Optional[str] = None,
+        detect_inband_dtmf: bool = False,
+        follow_redirects: bool = False,
     ):
         if config_mode not in ("inline", "stdin", "file"):
             raise ValueError(f"invalid config_mode: {config_mode!r}")
@@ -143,6 +181,9 @@ class VoipClient:
         self.sip_port = sip_port
         self.codecs = codecs
         self.log_level = log_level
+        self.signaling = signaling_args(
+            dtmf_method, dtmf_duration_ms, dtmf_gap_ms, dtmf_info_type,
+            detect_inband_dtmf, follow_redirects)
         self.recordings_dir = Path(recordings_dir) if recordings_dir else None
         if self.recordings_dir:
             self.recordings_dir.mkdir(parents=True, exist_ok=True)
@@ -175,6 +216,7 @@ class VoipClient:
             args += ["--sip-port", str(self.sip_port)]
         if self.codecs:
             args += ["--codecs", self.codecs]
+        args += self.signaling
         return args, stdin_text
 
     def build_argv(self, subcommand_args: Sequence[str], json_output: bool = False) -> "tuple[List[str], Optional[str]]":

@@ -35,8 +35,10 @@ static int on_daemon_signal(sd_bus_message *m, void *userdata, sd_bus_error *e)
             printf("\n[event] incoming call %d from %s\n> ", id, from);
     } else if (strcmp(member, "DtmfReceived") == 0) {
         int id; const char *d;
-        if (sd_bus_message_read(m, "is", &id, &d) >= 0)
-            printf("\n[event] call %d DTMF '%s'\n> ", id, d);
+        const char *method = "";
+        int dur = 0;
+        if (sd_bus_message_read(m, "issi", &id, &d, &method, &dur) >= 0)
+            printf("\n[event] call %d DTMF '%s' (%s, %d ms)\n> ", id, d, method, dur);
     } else if (strcmp(member, "BeepDetected") == 0) {
         int id; double f, dur, lvl;
         if (sd_bus_message_read(m, "iddd", &id, &f, &dur, &lvl) >= 0)
@@ -50,6 +52,8 @@ static int on_daemon_signal(sd_bus_message *m, void *userdata, sd_bus_error *e)
     return 0;
 }
 
+static const char *g_bus_name = VU_DBUS_NAME;
+
 typedef struct { bool system_bus; } signal_thread_arg_t;
 
 static void *signal_thread(void *arg)
@@ -59,7 +63,7 @@ static void *signal_thread(void *arg)
     int r = a->system_bus ? sd_bus_open_system(&bus) : sd_bus_open_user(&bus);
     if (r < 0) return NULL;
 
-    sd_bus_match_signal(bus, NULL, VU_DBUS_NAME, VU_DBUS_PATH, VU_DBUS_IFACE,
+    sd_bus_match_signal(bus, NULL, g_bus_name, VU_DBUS_PATH, VU_DBUS_IFACE,
                         NULL, on_daemon_signal, NULL);
 
     while (g_repl_running) {
@@ -77,7 +81,7 @@ static void *signal_thread(void *arg)
 static sd_bus *g_cmd_bus;   /* command connection (main thread only) */
 
 #define CALL(...) \
-    sd_bus_call_method(g_cmd_bus, VU_DBUS_NAME, VU_DBUS_PATH, VU_DBUS_IFACE, \
+    sd_bus_call_method(g_cmd_bus, g_bus_name, VU_DBUS_PATH, VU_DBUS_IFACE, \
                        __VA_ARGS__)
 
 static void do_make_call(const char *account, const char *uri)
@@ -160,6 +164,7 @@ int vu_cmd_interactive(const vu_cli_args_t *args, vu_config_t *config)
 {
     (void)config;
     bool system_bus = args->cmd.interactive.system_bus;
+    if (args->cmd.interactive.bus_name) g_bus_name = args->cmd.interactive.bus_name;
 
     int r = system_bus ? sd_bus_open_system(&g_cmd_bus) : sd_bus_open_user(&g_cmd_bus);
     if (r < 0) {
@@ -188,7 +193,7 @@ int vu_cmd_interactive(const vu_cli_args_t *args, vu_config_t *config)
     pthread_t st;
     pthread_create(&st, NULL, signal_thread, &st_arg);
 
-    printf("voip-utility interactive (connected to %s). Type 'help'.\n", VU_DBUS_NAME);
+    printf("voip-utility interactive (connected to %s). Type 'help'.\n", g_bus_name);
 
     char line[512];
     printf("> ");

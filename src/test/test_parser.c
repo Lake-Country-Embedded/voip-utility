@@ -217,6 +217,9 @@ static int parse_step(const cJSON *json, vu_step_t *step)
         break;
     case VU_STEP_SEND_DTMF:
         safe_strcpy(step->str, sizeof(step->str), json_get_string(json, "digits", ""));
+        safe_strcpy(step->dtmf_method, sizeof(step->dtmf_method),
+                    json_get_string(json, "method", ""));
+        step->dtmf_duration_ms = (int)json_get_number(json, "duration_ms", 0);
         break;
     case VU_STEP_EXPECT_DTMF:
         safe_strcpy(step->str, sizeof(step->str), json_get_string(json, "pattern", ""));
